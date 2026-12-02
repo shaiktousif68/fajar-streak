@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Friends · Fajr Streak{% endblock %}
+
+{% block content %}
+<div class="page-grid">
+
+  <!-- Visible Friend ID -->
+  <section class="card code-card" style="grid-column: 1 / -1;">
+    <div class="card-head">
+      <h3>Your Friend ID</h3>
+      <a class="link" href="/add-friend">Add by code</a>
+    </div>
+    <p class="muted small" style="margin:0;">Read or share this ID with friends so they can send you a friend request.</p>
+    <div class="code-display code-display-sm" id="friendsMyCode">{{ session.user.friend_code or '———' }}</div>
+    <button type="button" class="btn btn-ghost btn-sm" id="friendsCopyCodeBtn">Copy ID</button>
+  </section>
+
+  <!-- Incoming requests -->
+  <section class="card requests-card" id="requestsCard" hidden>
+    <div class="card-head">
+      <h3>Friend Requests</h3>
+      <span class="count-badge" id="requestsCount">0</span>
+    </div>
+    <div id="requestsList" class="request-list"></div>
+  </section>
+
+  <!-- Friends list -->
+  <section class="card">
+    <div class="card-head">
+      <h3>My Friends <span class="count-badge" id="friendCount">0</span></h3>
+      <a class="link" href="/add-friend">Add friend</a>
+    </div>
+    <div id="friendList" class="friend-list"></div>
+    <div id="friendEmpty" class="empty-state" hidden>
+      <p>No friends yet. Share your Friend Code or add a friend by their code.</p>
+      <a href="/add-friend" class="btn btn-ghost btn-sm">Add a friend</a>
+    </div>
+  </section>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/friends.js"></script>
+{% endblock %}

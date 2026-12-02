@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Add Friend · Fajr Streak{% endblock %}
+
+{% block content %}
+<div class="page-grid">
+
+  <!-- My friend code -->
+  <section class="card code-card">
+    <div class="card-head">
+      <h3>Your Friend Code</h3>
+    </div>
+    <p class="muted">Share this code so your friends can add you.</p>
+    <div class="code-display" id="myCode">{{ session.user.friend_code or '———' }}</div>
+    <div class="code-actions">
+      <button type="button" class="btn btn-ghost" id="copyCodeBtn">
+        <svg viewBox="0 0 24 24" class="btn-icon"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V5a2 2 0 0 1 2-2h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        Copy code
+      </button>
+      <button type="button" class="btn btn-primary" id="shareCodeBtn">Share</button>
+    </div>
+    <p class="form-hint">Tip: add friends on your phone and they'll see your progress daily.</p>
+  </section>
+
+  <!-- Add by code -->
+  <section class="card">
+    <div class="card-head">
+      <h3>Add a Friend</h3>
+    </div>
+    <form id="addFriendForm" novalidate>
+      <label class="field">
+        <span>Friend Code</span>
+        <input type="text" id="friendCodeInput" placeholder="e.g. AB12CD" maxlength="6"
+               autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+      </label>
+      <button type="submit" class="btn btn-primary btn-block">Send Friend Request</button>
+    </form>
+    <p class="form-hint">Your friend will get a request and can accept or decline it.</p>
+  </section>
+
+  <!-- Pending outgoing -->
+  <section class="card" id="outgoingCard" hidden>
+    <div class="card-head">
+      <h3>Pending Requests</h3>
+    </div>
+    <div id="outgoingList" class="request-list"></div>
+  </section>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/add_friend.js"></script>
+{% endblock %}

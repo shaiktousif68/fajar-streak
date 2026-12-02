@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}Home · Fajr Streak{% endblock %}
+
+{% block content %}
+<div class="page-grid">
+
+  <!-- Greeting -->
+  <section class="card greeting">
+    <div class="greeting-text">
+      <p class="eyebrow" id="dateLine">—</p>
+      <h2>Assalamu Alaikum, <span id="greetName">{{ session.user.name }}</span> 🌙</h2>
+      <p class="muted" id="hijriLine"></p>
+      <div class="id-strip">
+        <span class="muted small">Your Friend ID:</span>
+        <strong class="id-code-inline" id="dashFriendCode">{{ session.user.friend_code or '———' }}</strong>
+        <button type="button" class="btn btn-ghost btn-xs" id="dashCopyCodeBtn">Copy</button>
+      </div>
+    </div>
+    <div class="greeting-art" aria-hidden="true">
+      <svg viewBox="0 0 96 96">
+        <path d="M48 10c0 14-17 18-17 32 0 9.4 7.6 17 17 17s17-7.6 17-17c0-14-17-18-17-32z" fill="#d4af37" opacity=".9"/>
+        <path d="M48 10c0 14-17 18-17 32 0 9.4 7.6 17 17 17s17-7.6 17-17c0-14-17-18-17-32z" fill="#d4af37" opacity=".2" transform="translate(6 4)"/>
+        <rect x="26" y="60" width="44" height="5" rx="2.5" fill="#d4af37"/>
+        <path d="M36 65h24v19H36z" fill="#0f3a28" stroke="#d4af37" stroke-width="2.4"/>
+      </svg>
+    </div>
+  </section>
+
+  <!-- Streak hero -->
+  <section class="card streak-hero">
+    <div class="streak-flame">🔥</div>
+    <div class="streak-numbers">
+      <div class="streak-big"><span id="streakCount">0</span><span class="streak-unit">days</span></div>
+      <p class="streak-caption" id="streakCaption">Your current Fajr streak</p>
+    </div>
+    <div class="streak-sub">
+      <div class="stat-chip">
+        <span class="stat-label">Best streak</span>
+        <span class="stat-value" id="bestCount">0</span>
+      </div>
+      <div class="stat-chip">
+        <span class="stat-label">Total Fajr</span>
+        <span class="stat-value" id="totalCount">0</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Today's Fajr status -->
+  <section class="card today-card">
+    <div class="card-head">
+      <h3>Today's Fajr</h3>
+      <span class="pill pill-pending" id="statusPill">—</span>
+    </div>
+    <p class="muted" id="todayText">Loading…</p>
+    <p class="muted small" id="todayTimestamp" hidden></p>
+
+    <div id="proofPhotoWrap" class="proof-photo-wrap" hidden>
+      <img id="proofPhoto" class="proof-photo" alt="Your mosque proof photo" decoding="async">
+    </div>
+
+    <div id="sadaqahAlert" class="penalty-banner" hidden>
+      <p id="sadaqahAlertText"></p>
+      <a href="/sadaqah" class="btn btn-primary btn-sm">Pay Sadaqah &amp; Share Proof</a>
+    </div>
+
+    <a href="/attendance" class="btn btn-primary btn-block" id="todayAction">Snap Mosque Photo</a>
+  </section>
+
+  <!-- Incoming friend requests -->
+  <section class="card requests-card" id="dashRequestsCard" hidden>
+    <div class="card-head">
+      <h3>Friend Requests <span class="count-badge" id="dashRequestsCount">0</span></h3>
+      <a class="link" href="/friends">Manage all</a>
+    </div>
+    <div id="dashRequestsList" class="request-list"></div>
+  </section>
+
+  <!-- Friends -->
+  <section class="card friends-card">
+    <div class="card-head">
+      <h3>Friends <span class="count-badge" id="friendCount">0</span></h3>
+      <a class="link" href="/friends">View all</a>
+    </div>
+    <div id="friendList" class="friend-list"></div>
+    <div id="friendEmpty" class="empty-state" hidden>
+      <p>No friends yet. Add friends with your Friend Code and motivate each other!</p>
+      <a href="/add-friend" class="btn btn-ghost btn-sm">Add a friend</a>
+    </div>
+  </section>
+
+  <!-- Leaderboard -->
+  <section class="card leaderboard-card">
+    <div class="card-head">
+      <h3>Leaderboard</h3>
+      <span class="sub">more streak = first · no streak = last</span>
+    </div>
+    <ol id="leaderboard" class="leaderboard"></ol>
+    <div id="leaderboardEmpty" class="empty-state" hidden>
+      <p>Snap your daily Fajr photo and add friends to compete on the leaderboard.</p>
+    </div>
+  </section>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/dashboard.js"></script>
+{% endblock %}

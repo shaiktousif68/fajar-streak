@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}Sadaqah Penalty · Fajr Streak{% endblock %}
+
+{% block content %}
+<div class="page-grid">
+
+  <!-- Summary / Rule -->
+  <section class="card sadaqah-hero">
+    <div class="card-head">
+      <h3>Sadaqah Accountability</h3>
+      <span class="pill pill-pending" id="pendingPill">0 pending</span>
+    </div>
+    <p class="muted" id="sadaqahSummaryText">
+      Missed snapping Fajr before <b>{{ deadline }}</b>? Give <b>₹10</b> or <b>₹20</b> as Sadaqah and upload your payment photo or receipt here to share with your friends.
+    </p>
+    <div class="streak-sub" style="margin-top:12px;">
+      <div class="stat-chip">
+        <span class="stat-label">Missed Days</span>
+        <span class="stat-value" id="missedCount">0</span>
+      </div>
+      <div class="stat-chip">
+        <span class="stat-label">Pending Sadaqah</span>
+        <span class="stat-value" id="pendingCount">0</span>
+      </div>
+      <div class="stat-chip">
+        <span class="stat-label">Total Shared</span>
+        <span class="stat-value" id="paidTotal">₹0</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Upload Sadaqah Payment Photo / Bill -->
+  <section class="card" id="sadaqahFormCard">
+    <div class="card-head">
+      <h3>Upload Paid Sadaqah Photo</h3>
+      <span class="sub">₹10 or ₹20 bill / receipt</span>
+    </div>
+
+    <div id="noPendingBox" class="form-info" hidden>
+      Masha'Allah! You have no unpaid missed Fajr days right now. You can still upload a Sadaqah receipt photo below.
+    </div>
+
+    <form id="sadaqahForm" novalidate>
+      <div id="pendingDatesWrap" class="field" hidden>
+        <span>Pending Missed Fajr Dates (tap to select)</span>
+        <div id="pendingDatePills" class="date-pills"></div>
+      </div>
+
+      <label class="field">
+        <span>Sadaqah Date</span>
+        <input type="date" id="sadaqahDateInput" name="missed_date" required>
+      </label>
+
+      <div class="field">
+        <span>Sadaqah Amount</span>
+        <div class="amount-options" role="radiogroup" aria-label="Sadaqah amount">
+          <label class="amount-chip">
+            <input type="radio" name="amount" value="10" checked>
+            <span>₹10</span>
+          </label>
+          <label class="amount-chip">
+            <input type="radio" name="amount" value="20">
+            <span>₹20</span>
+          </label>
+        </div>
+      </div>
+
+      <label class="field">
+        <span>Note (optional)</span>
+        <input type="text" id="sadaqahNote" name="note" maxlength="140" placeholder="e.g. Paid via UPI / local masjid box">
+      </label>
+
+      <div class="field">
+        <span>Bill / Payment Photo</span>
+        <label class="dropzone" id="screenshotDropzone" for="screenshotInput">
+          <input type="file" id="screenshotInput" accept="image/png,image/jpeg,image/webp" hidden>
+          <svg viewBox="0 0 24 24" class="dropzone-icon" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/>
+            <circle cx="9" cy="11" r="2.2" fill="none" stroke="currentColor" stroke-width="1.6"/>
+            <path d="m4 17 5-5 3 3 3-3 5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <p class="dropzone-text"><b>Tap to upload photo or receipt</b> or drag &amp; drop</p>
+          <p class="muted small">PNG, JPG or WEBP · up to 5 MB</p>
+          <p class="dropzone-preview" id="screenshotName" hidden></p>
+        </label>
+        <img id="screenshotPreview" class="upload-preview" alt="Sadaqah payment photo preview" hidden>
+      </div>
+
+      <button type="submit" class="btn btn-primary btn-block" id="submitSadaqahBtn" disabled>Upload &amp; Share Proof</button>
+    </form>
+  </section>
+
+  <!-- Friends Sadaqah Status -->
+  <section class="card">
+    <div class="card-head">
+      <h3>Sadaqah Status</h3>
+      <span class="sub">pending vs done</span>
+    </div>
+    <div id="friendsSadaqahList" class="friend-list"></div>
+  </section>
+
+  <!-- Shared Sadaqah Feed (Visible to Everyone) -->
+  <section class="card sadaqah-feed-card">
+    <div class="card-head">
+      <h3>Shared Sadaqah Board</h3>
+      <span class="sub">visible to everyone</span>
+    </div>
+    <div id="sadaqahFeed" class="history-list"></div>
+    <div id="sadaqahFeedEmpty" class="empty-state" hidden>
+      <p>No Sadaqah proofs shared yet.</p>
+    </div>
+  </section>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/sadaqah.js"></script>
+{% endblock %}

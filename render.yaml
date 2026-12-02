@@ -1,0 +1,31 @@
+# Render blueprint for Fajr Streak.
+# 1. Push this repo to GitHub and import it on Render.
+# 2. Render will ask you to confirm the three sync:false env vars
+#    (SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY).
+services:
+  - type: web
+    name: fajr-streak
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app
+    healthCheckPath: /login
+    envVars:
+      - key: SECRET_KEY
+        generateValue: true
+      - key: FAJR_DEADLINE
+        value: "10:00"
+      - key: SESSION_COOKIE_SECURE
+        value: "true"
+      - key: PHOTO_RETENTION_DAYS
+        value: "30"
+      - key: ENABLE_CLEANUP_SCHEDULER
+        value: "true"
+      - key: CLEANUP_SECRET
+        generateValue: true
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false

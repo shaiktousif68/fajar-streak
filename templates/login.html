@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#06140e">
+  <meta name="description" content="Fajr Streak — pray Fajr, keep your streak, encourage your friends.">
+  <title>Fajr Streak — Login</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/static/icons/favicon.ico" type="image/x-icon">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body class="auth-body">
+
+  <div class="auth-wrap">
+    <div class="auth-hero">
+      <svg class="auth-logo" viewBox="0 0 96 96" aria-hidden="true">
+        <path d="M48 10c0 14-17 18-17 32 0 9.4 7.6 17 17 17s17-7.6 17-17c0-14-17-18-17-32z" fill="#d4af37"/>
+        <path d="M48 10c0 14-17 18-17 32 0 9.4 7.6 17 17 17s17-7.6 17-17c0-14-17-18-17-32z" fill="#d4af37" opacity=".22" transform="translate(7 4)"/>
+        <rect x="22" y="62" width="52" height="6" rx="3" fill="#d4af37"/>
+        <path d="M34 68h28v22H34z" fill="#0f3a28" stroke="#d4af37" stroke-width="3"/>
+        <path d="M42 68v22M50 68v22M58 68v22" stroke="#d4af37" stroke-width="2.2"/>
+        <path d="M70 34h4v28h-4zM22 34h4v28h-4z" fill="#d4af37"/>
+        <path d="M66 30c6 0 10 4 10 10" fill="none" stroke="#d4af37" stroke-width="3" stroke-linecap="round"/>
+        <path d="M20 30c6 0 10 4 10 10" fill="none" stroke="#d4af37" stroke-width="3" stroke-linecap="round"/>
+      </svg>
+      <h1 class="auth-title">Fajr <em>Streak</em></h1>
+      <p class="auth-tagline">Pray Fajr. Keep your streak. Encourage your friends.</p>
+    </div>
+
+    <div class="card auth-card">
+      <div class="auth-tabs" id="authTabs" role="tablist">
+        <button type="button" class="auth-tab is-active" data-tab="login" role="tab">Login</button>
+        <button type="button" class="auth-tab" data-tab="signup" role="tab">Sign Up</button>
+      </div>
+
+      <div id="forgotHead" class="forgot-head" hidden>
+        <div class="forgot-icon" aria-hidden="true">🔑</div>
+        <h2>Reset Your Password</h2>
+        <p class="muted small">Enter the email you signed up with and we'll send a secure reset link.</p>
+      </div>
+
+      <div id="authError" class="form-error" hidden></div>
+      <div id="authInfo" class="form-info" hidden></div>
+
+      <!-- LOGIN FORM -->
+      <form id="loginForm" class="auth-form" novalidate>
+        <label class="field">
+          <span>Email</span>
+          <input type="email" name="email" placeholder="you@example.com" autocomplete="email" required>
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input type="password" name="password" placeholder="Your password" autocomplete="current-password" required>
+        </label>
+        <div class="auth-row-end">
+          <button type="button" class="link-btn" id="showForgotBtn">Forgot password?</button>
+        </div>
+        <button type="submit" class="btn btn-primary btn-block" id="loginBtn">Login</button>
+      </form>
+
+      <!-- FORGOT PASSWORD FORM -->
+      <form id="forgotForm" class="auth-form" hidden novalidate>
+        <label class="field">
+          <span>Email Address</span>
+          <input type="email" name="email" placeholder="you@example.com" autocomplete="email" required>
+        </label>
+        <button type="submit" class="btn btn-primary btn-block" id="forgotBtn">Send Reset Link</button>
+        <button type="button" class="btn btn-ghost btn-block" id="backToLoginBtn" style="margin-top:10px;">← Back to Login</button>
+      </form>
+
+      <!-- SIGNUP FORM -->
+      <form id="signupForm" class="auth-form" hidden novalidate>
+        <label class="field">
+          <span>Your Name</span>
+          <input type="text" name="name" placeholder="Enter your name" maxlength="60" autocomplete="name" required>
+        </label>
+        <label class="field">
+          <span>Email</span>
+          <input type="email" name="email" placeholder="you@example.com" autocomplete="email" required>
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input type="password" name="password" placeholder="At least 8 characters" minlength="8" autocomplete="new-password" required>
+        </label>
+        <button type="submit" class="btn btn-primary btn-block" id="signupBtn">Create Account</button>
+        <p class="form-hint">After signing up you will get your own Friend Code to share with your friends.</p>
+      </form>
+    </div>
+
+    <p class="auth-footer">
+      <span class="arabic">﷽</span> · Praying together, one Fajr at a time
+    </p>
+  </div>
+
+  <script src="/static/js/app.js"></script>
+  <script src="/static/js/auth.js"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('/sw.js').catch(function () {});
+      });
+    }
+  </script>
+</body>
+</html>

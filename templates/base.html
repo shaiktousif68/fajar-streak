@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#06140e">
+  <meta name="description" content="Fajr Streak — pray Fajr, keep your streak, encourage your friends.">
+  <title>{% block title %}Fajr Streak{% endblock %}</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/static/icons/favicon.ico" type="image/x-icon">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/css/style.css">
+  {% block head %}{% endblock %}
+</head>
+<body>
+<div class="app-shell">
+
+  <header class="topbar">
+    <a class="brand" href="/dashboard">
+      <svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true">
+        <path d="M24 6c0 6.6-8 8.8-8 15.4 0 4.4 3.6 8 8 8s8-3.6 8-8c0-6.6-8-8.8-8-15.4z" fill="#d4af37"/>
+        <path d="M24 6c0 6.6-8 8.8-8 15.4 0 4.4 3.6 8 8 8s8-3.6 8-8c0-6.6-8-8.8-8-15.4z" fill="#d4af37" opacity=".22" transform="translate(3 2)"/>
+        <rect x="12" y="30" width="24" height="3" rx="1.5" fill="#d4af37"/>
+        <path d="M18 33h12v11H18z" fill="#0f3a28" stroke="#d4af37" stroke-width="1.6"/>
+        <path d="M22 33v11M26 33v11M30 33v11" stroke="#d4af37" stroke-width="1.2"/>
+      </svg>
+      <span class="brand-text">Fajr <em>Streak</em></span>
+    </a>
+    <div class="topbar-user">
+      <span class="topbar-name">{{ session.user.name }}</span>
+      <a class="avatar avatar-sm js-avatar-link" href="/profile" data-initial="{{ session.user.name[:1]|upper }}"></a>
+    </div>
+  </header>
+
+  <main class="page">
+    {% block content %}{% endblock %}
+  </main>
+
+  <nav class="bottom-nav" aria-label="Main navigation">
+    <a href="/dashboard" data-nav="dashboard">
+      <svg viewBox="0 0 24 24"><path d="M3 11.5 12 4l9 7.5M5.5 10v9h13v-9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Home</span>
+    </a>
+    <a href="/friends" data-nav="friends" class="nav-has-badge">
+      <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5M16 4.6a3.4 3.4 0 0 1 0 6.8M18 14.2c1.7.8 2.7 2.4 3 4.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <span>Friends</span>
+      <span class="nav-badge" id="navReqBadge" hidden>0</span>
+    </a>
+    <a href="/add-friend" data-nav="add">
+      <svg viewBox="0 0 24 24"><circle cx="10" cy="8" r="3.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4.5 19c.6-3 2.6-4.7 5.5-4.7 1 0 1.9.2 2.7.7M17.5 12.5v5M15 15h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <span>Add</span>
+    </a>
+    <a href="/attendance" data-nav="attendance">
+      <svg viewBox="0 0 24 24"><path d="M12 3c0 0-8 8.8-8 13.2A8 8 0 0 0 12 21a8 8 0 0 0 8-4.8C20 11.8 12 3 12 3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 6.5 7.5 13.2 9.4 15l2.6-2 2.6 2 1.9-1.8z" fill="currentColor"/></svg>
+      <span>Fajr</span>
+    </a>
+    <a href="/sadaqah" data-nav="sadaqah">
+      <svg viewBox="0 0 24 24"><path d="M12 20.5s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10.5c0 5.5-7 10-7 10z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      <span>Sadaqah</span>
+    </a>
+    <a href="/profile" data-nav="profile">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4.5 20c.7-3.4 3.6-5.3 7.5-5.3s6.8 1.9 7.5 5.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <span>Profile</span>
+    </a>
+  </nav>
+
+</div>
+
+<div id="snapModal" class="snap-modal" hidden role="dialog" aria-modal="true" aria-labelledby="snapModalTitle">
+  <div class="snap-modal-card">
+    <div class="card-head">
+      <div>
+        <h3 id="snapModalTitle">Fajr Snap</h3>
+        <div class="muted small" id="snapModalTime"></div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" id="snapModalClose">Close</button>
+    </div>
+    <img id="snapModalImg" class="snap-modal-img" alt="Friend Fajr snap">
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="/static/js/app.js"></script>
+{% block scripts %}{% endblock %}
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('/sw.js').catch(function () {});
+    });
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.log
+introspect_out.txt
+test_output.txt

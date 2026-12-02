@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}Fajr Attendance · Fajr Streak{% endblock %}
+
+{% block content %}
+<div class="page-grid">
+
+  <section class="card attendance-hero">
+    <div class="card-head">
+      <h3>Fajr Attendance</h3>
+      <span class="pill pill-pending" id="statusPill">—</span>
+    </div>
+    <p class="muted" id="statusText">Loading…</p>
+    <p class="muted small" id="todayTimestamp" hidden></p>
+    <div id="proofPhotoWrap" class="proof-photo-wrap" hidden>
+      <img id="proofPhoto" class="proof-photo" alt="Your mosque proof photo" decoding="async">
+    </div>
+    <div id="sadaqahAlert" class="penalty-banner" hidden>
+      <p id="sadaqahAlertText"></p>
+      <a href="/sadaqah" class="btn btn-primary btn-sm">Pay Sadaqah &amp; Share Proof</a>
+    </div>
+  </section>
+
+  <!-- Direct camera snap card (no gallery upload) -->
+  <section class="card upload-card" id="uploadCard">
+    <div class="card-head">
+      <h3>Snap Mosque Photo</h3>
+      <span class="sub">before <b>{{ deadline }}</b> local time</span>
+    </div>
+
+    <div id="cameraError" class="form-error" hidden></div>
+
+    <!-- Step 1: Open Camera -->
+    <div id="cameraStartWrap" class="camera-start">
+      <p class="muted small" style="margin:0 0 12px;">
+        Take a live photo at the mosque using your front or back camera. Nothing is uploaded until you press Submit.
+      </p>
+      <button type="button" class="btn btn-primary btn-block" id="openCameraBtn">
+        <svg viewBox="0 0 24 24" class="btn-icon" aria-hidden="true">
+          <path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+          <circle cx="12" cy="13" r="3.4" fill="none" stroke="currentColor" stroke-width="1.8"/>
+        </svg>
+        Open Camera
+      </button>
+    </div>
+
+    <!-- Step 2: Live Camera Viewfinder -->
+    <div id="cameraLiveWrap" class="camera-live" hidden>
+      <div class="camera-frame">
+        <video id="cameraVideo" class="camera-video" autoplay playsinline muted></video>
+        <div class="camera-overlay">
+          <span class="camera-mode-tag" id="cameraModeTag">Back Camera</span>
+          <span class="camera-clock-tag" id="cameraClock">—</span>
+        </div>
+      </div>
+      <div class="camera-controls">
+        <button type="button" class="btn btn-ghost" id="switchCameraBtn">Switch Camera</button>
+        <button type="button" class="btn btn-primary" id="captureBtn">Snap Photo</button>
+        <button type="button" class="btn btn-ghost" id="closeCameraBtn">Cancel</button>
+      </div>
+    </div>
+
+    <!-- Step 3: Preview, Retake & Submit -->
+    <div id="previewWrap" class="camera-preview-wrap" hidden>
+      <img id="preview" class="upload-preview" alt="Captured mosque photo preview">
+      <p class="muted small" id="snapInfo" style="margin:8px 0 12px;"></p>
+      <div class="camera-controls">
+        <button type="button" class="btn btn-ghost" id="retakeBtn">Retake</button>
+        <button type="button" class="btn btn-primary" id="submitBtn" disabled>Submit Fajr Attendance</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Last 7 days -->
+  <section class="card history-card">
+    <div class="card-head">
+      <h3>Last 7 days</h3>
+    </div>
+    <div id="historyGrid" class="history-grid">
+      <div class="history-day empty">—</div>
+    </div>
+  </section>
+
+  <!-- Submitted attendance photos & server timestamps -->
+  <section class="card history-feed-card">
+    <div class="card-head">
+      <h3>Attendance History</h3>
+      <span class="sub">server-recorded submission times</span>
+    </div>
+    <div id="historyList" class="history-list"></div>
+    <div id="historyEmpty" class="empty-state" hidden>
+      <p>No Fajr submissions yet. Open the camera before {{ deadline }} to start your streak.</p>
+    </div>
+  </section>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/attendance.js"></script>
+{% endblock %}
