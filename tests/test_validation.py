@@ -198,7 +198,11 @@ with patch.object(appmod, "SUPABASE_URL", ""), \
 check("friendly_auth_error maps disabled signups", "disabled" in appmod.friendly_auth_error(Exception("Signups not allowed for this instance"), "fallback").lower())
 check("friendly_auth_error maps network timeout", "reach" in appmod.friendly_auth_error(Exception("httpx.ConnectTimeout: timed out"), "fallback").lower())
 check("friendly_auth_error maps empty AuthRetryableError", "reach" in appmod.friendly_auth_error(appmod.AuthRetryableError("", 0), "fallback").lower())
-check("friendly_auth_error surfaces AuthApiError message", appmod.friendly_auth_error(appmod.AuthApiError("Error sending confirmation email", 500), "fallback").startswith("Could not send confirmation email"))
+try:
+    _auth_api_err = appmod.AuthApiError("Error sending confirmation email", 500, None)
+except TypeError:
+    _auth_api_err = appmod.AuthApiError("Error sending confirmation email", 500)
+check("friendly_auth_error surfaces AuthApiError message", appmod.friendly_auth_error(_auth_api_err, "fallback").startswith("Could not send confirmation email"))
 
 orig_secret = appmod.SUPABASE_SERVICE_ROLE_KEY
 appmod.SUPABASE_SERVICE_ROLE_KEY = "secret-service-key-value"
@@ -646,6 +650,36 @@ try:
         check("ProxyFix builds https external reset URL", r_rst.status_code == 200 and ext_reset == "https://fajr-streak.onrender.com/reset-password", f"-> {ext_reset}")
 finally:
     appmod.app.config["SESSION_COOKIE_SECURE"] = orig_cookie_sec
+
+# ---- 10. Vercel WSGI entrypoint & auth error compatibility ------------------
+check(
+    "Vercel WSGI entrypoint exports Flask app and auth exception classes",
+    appmod.app.import_name == "app"
+    and issubclass(appmod.AuthApiError, appmod.AuthError)
+    and issubclass(appmod.AuthRetryableError, Exception)
+    and callable(appmod.ClientOptions)
+    and issubclass(appmod.SupabaseException, Exception),
+)
+
+# Verify supabase_auth import path is preferred when supabase_auth.errors exists
+fake_sa_mod = SimpleNamespace(
+    errors=SimpleNamespace(
+        AuthApiError=appmod.AuthApiError,
+        AuthError=appmod.AuthError,
+        AuthRetryableError=appmod.AuthRetryableError,
+    )
+)
+with patch.dict(sys.modules, {"supabase_auth": fake_sa_mod, "supabase_auth.errors": fake_sa_mod.errors}):
+    import importlib
+    app_vercel_env = {"VERCEL": "1", "FLASK_TESTING": "false"}
+    with patch.dict(os.environ, app_vercel_env):
+        reloaded = importlib.reload(appmod)
+        check(
+            "app module imports cleanly with supabase_auth and skips daemon scheduler on Vercel",
+            reloaded.AuthApiError is fake_sa_mod.errors.AuthApiError
+            and reloaded._scheduler_started is False,
+        )
+    appmod = importlib.reload(appmod)
 
 print()
 if failures:

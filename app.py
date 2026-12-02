@@ -29,11 +29,17 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from flask import (Flask, jsonify, redirect, render_template, request,
                    send_from_directory, session, url_for)
-from gotrue.errors import AuthApiError, AuthError, AuthRetryableError
+try:
+    from supabase_auth.errors import AuthApiError, AuthError, AuthRetryableError
+except ImportError:  # Older supabase (<2.18.1) bundled gotrue instead of supabase_auth
+    from gotrue.errors import AuthApiError, AuthError, AuthRetryableError
 from PIL import Image, ImageOps
 from supabase import create_client
-from supabase.client import SupabaseException
-from supabase.lib.client_options import ClientOptions
+try:
+    from supabase.client import ClientOptions, SupabaseException
+except ImportError:
+    from supabase.client import SupabaseException
+    from supabase.lib.client_options import ClientOptions
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from streaks import compute_missed_dates, compute_streaks
@@ -1860,17 +1866,17 @@ def api_sync_timezone():
 # ---------------------------------------------------------------------------
 @app.route("/manifest.json")
 def manifest():
-    return send_from_directory("static", "manifest.json", mimetype="application/manifest+json")
+    return send_from_directory(os.path.join(BASE_DIR, "static"), "manifest.json", mimetype="application/manifest+json")
 
 
 @app.route("/sw.js")
 def service_worker():
-    return send_from_directory("static", "sw.js", mimetype="application/javascript")
+    return send_from_directory(os.path.join(BASE_DIR, "static"), "sw.js", mimetype="application/javascript")
 
 
 @app.route("/favicon.ico")
 def favicon():
-    return send_from_directory("static/icons", "favicon.ico", mimetype="image/x-icon")
+    return send_from_directory(os.path.join(BASE_DIR, "static", "icons"), "favicon.ico", mimetype="image/x-icon")
 
 
 # ---------------------------------------------------------------------------
@@ -2039,8 +2045,8 @@ def _start_cleanup_scheduler():
     t.start()
 
 
-# Start background scheduler in server processes (skipped under test runners setting DISABLE_CLEANUP_SCHEDULER or missing config)
-if os.environ.get("FLASK_TESTING", "").lower() != "true":
+# Start background scheduler in long-lived server processes (skipped under tests and Vercel serverless functions)
+if os.environ.get("FLASK_TESTING", "").lower() != "true" and not os.environ.get("VERCEL"):
     _start_cleanup_scheduler()
 
 
