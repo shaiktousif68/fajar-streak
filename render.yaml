@@ -14,7 +14,7 @@ services:
       - key: SECRET_KEY
         generateValue: true
       - key: FAJR_START_TIME
-        value: "01:00"
+        value: "02:00"
       - key: FAJR_DEADLINE
         value: "08:00"
       - key: SESSION_COOKIE_SECURE

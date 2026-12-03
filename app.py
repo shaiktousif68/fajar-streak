@@ -8,7 +8,7 @@ Set these environment variables (see .env.example):
   SUPABASE_ANON_KEY           Supabase Dashboard > Settings > API Keys (anon/public)
   SUPABASE_SERVICE_ROLE_KEY   Supabase Dashboard > Settings > API Keys
   SECRET_KEY                  long random string for Flask sessions
-  FAJR_START_TIME             daily snap window start, e.g. 01:00 (user's local time)
+  FAJR_START_TIME             daily snap window start, e.g. 02:00 (user's local time)
   FAJR_DEADLINE               daily submission deadline, e.g. 08:00 (user's local time)
 """
 
@@ -107,8 +107,8 @@ def _parse_hhmm(raw, default_hour, default_minute):
     return f"{default_hour:02d}:{default_minute:02d}", default_hour, default_minute
 
 
-# Daily snap window in the user's local timezone ("01:00" to "08:00").
-FAJR_START_TIME, START_HOUR, START_MINUTE = _parse_hhmm(os.environ.get("FAJR_START_TIME"), 1, 0)
+# Daily snap window in the user's local timezone ("02:00" to "08:00").
+FAJR_START_TIME, START_HOUR, START_MINUTE = _parse_hhmm(os.environ.get("FAJR_START_TIME"), 2, 0)
 FAJR_DEADLINE, DEADLINE_HOUR, DEADLINE_MINUTE = _parse_hhmm(os.environ.get("FAJR_DEADLINE"), 8, 0)
 
 # Friend code alphabet: no 0/O/1/I to avoid confusion.

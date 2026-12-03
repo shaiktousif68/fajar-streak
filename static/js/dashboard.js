@@ -64,14 +64,14 @@ document.addEventListener('DOMContentLoaded', async function () {
       action.href = '/attendance';
     } else if (data.window_open === false) {
       pill.className = 'pill pill-pending';
-      pill.textContent = 'Opens ' + (data.start_time || '01:00');
-      todayText.textContent = 'Fajr snap window is ' + (data.start_time || '01:00') + ' – ' + (data.deadline || '08:00') + ' local time. Opens at ' + (data.start_time || '01:00') + '.';
+      pill.textContent = 'Opens ' + (data.start_time || '02:00');
+      todayText.textContent = 'Fajr snap window is ' + (data.start_time || '02:00') + ' – ' + (data.deadline || '08:00') + ' local time. Opens at ' + (data.start_time || '02:00') + '.';
       action.textContent = 'Go to Fajr Attendance';
       action.href = '/attendance';
     } else {
       pill.className = 'pill pill-pending';
       pill.textContent = 'Pending';
-      todayText.textContent = 'Have you prayed Fajr today? Snap your mosque photo between ' + (data.start_time || '01:00') + ' and ' + (data.deadline || '08:00') + ' local time.';
+      todayText.textContent = 'Have you prayed Fajr today? Snap your mosque photo between ' + (data.start_time || '02:00') + ' and ' + (data.deadline || '08:00') + ' local time.';
       action.textContent = 'Open Camera & Snap';
       action.href = '/attendance';
     }
