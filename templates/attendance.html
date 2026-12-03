@@ -20,7 +20,7 @@
   <section class="card upload-card" id="uploadCard">
     <div class="card-head">
       <h3>Snap Mosque Photo</h3>
-      <span class="sub">before <b>{{ deadline }}</b> local time</span>
+      <span class="sub"><b>{{ start_time }} – {{ deadline }}</b> local time</span>
     </div>
 
     <div id="cameraError" class="form-error" hidden></div>
@@ -84,7 +84,7 @@
     </div>
     <div id="historyList" class="history-list"></div>
     <div id="historyEmpty" class="empty-state" hidden>
-      <p>No Fajr submissions yet. Open the camera before {{ deadline }} to start your streak.</p>
+      <p>No Fajr submissions yet. Open the camera between {{ start_time }} and {{ deadline }} to start your streak.</p>
     </div>
   </section>
 

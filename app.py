@@ -8,7 +8,8 @@ Set these environment variables (see .env.example):
   SUPABASE_ANON_KEY           Supabase Dashboard > Settings > API Keys (anon/public)
   SUPABASE_SERVICE_ROLE_KEY   Supabase Dashboard > Settings > API Keys
   SECRET_KEY                  long random string for Flask sessions
-  FAJR_DEADLINE               daily submission deadline, e.g. 12:00 (user's local time)
+  FAJR_START_TIME             daily snap window start, e.g. 01:00 (user's local time)
+  FAJR_DEADLINE               daily submission deadline, e.g. 09:00 (user's local time)
 """
 
 import hmac
@@ -93,17 +94,22 @@ SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY", "")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
 
-# Daily submission deadline, format "HH:MM" in the user's local timezone.
-FAJR_DEADLINE = (os.environ.get("FAJR_DEADLINE") or "12:00").strip() or "12:00"
-try:
-    _dl_parts = FAJR_DEADLINE.split(":")
-    DEADLINE_HOUR = int(_dl_parts[0])
-    DEADLINE_MINUTE = int(_dl_parts[1]) if len(_dl_parts) > 1 else 0
-    if len(_dl_parts) == 1:
-        FAJR_DEADLINE = f"{DEADLINE_HOUR:02d}:00"
-except ValueError:
-    FAJR_DEADLINE = "12:00"
-    DEADLINE_HOUR, DEADLINE_MINUTE = 12, 0
+def _parse_hhmm(raw, default_hour, default_minute):
+    val = (raw or f"{default_hour:02d}:{default_minute:02d}").strip()
+    try:
+        parts = val.split(":")
+        h = int(parts[0])
+        m = int(parts[1]) if len(parts) > 1 else 0
+        if 0 <= h <= 23 and 0 <= m <= 59:
+            return f"{h:02d}:{m:02d}", h, m
+    except ValueError:
+        pass
+    return f"{default_hour:02d}:{default_minute:02d}", default_hour, default_minute
+
+
+# Daily snap window in the user's local timezone ("01:00" to "09:00").
+FAJR_START_TIME, START_HOUR, START_MINUTE = _parse_hhmm(os.environ.get("FAJR_START_TIME"), 1, 0)
+FAJR_DEADLINE, DEADLINE_HOUR, DEADLINE_MINUTE = _parse_hhmm(os.environ.get("FAJR_DEADLINE"), 9, 0)
 
 # Friend code alphabet: no 0/O/1/I to avoid confusion.
 FRIEND_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -380,6 +386,12 @@ def user_zone(tz_name):
 
 def local_today(tz_name):
     return datetime.now(user_zone(tz_name)).date()
+
+
+def start_dt(tz_name):
+    z = user_zone(tz_name)
+    today = datetime.now(z).date()
+    return datetime.combine(today, time(START_HOUR, START_MINUTE), tzinfo=z)
 
 
 def deadline_dt(tz_name):
@@ -1017,13 +1029,13 @@ def add_friend_page():
 @app.route("/attendance")
 @login_required
 def attendance_page():
-    return render_template("attendance.html", deadline=FAJR_DEADLINE)
+    return render_template("attendance.html", start_time=FAJR_START_TIME, deadline=FAJR_DEADLINE)
 
 
 @app.route("/sadaqah")
 @login_required
 def sadaqah_page():
-    return render_template("sadaqah.html", deadline=FAJR_DEADLINE)
+    return render_template("sadaqah.html", start_time=FAJR_START_TIME, deadline=FAJR_DEADLINE)
 
 
 @app.route("/profile")
@@ -1384,7 +1396,9 @@ def api_dashboard():
         "today_attendance_id": today_attendance_id,
         "today_photo_expired": today_photo_expired,
         "today_thumb_url": today_thumb_url,
+        "start_time": FAJR_START_TIME,
         "deadline": FAJR_DEADLINE,
+        "window_open": start_dt(tz) <= now < deadline_dt(tz),
         "streak": stats["streak"],
         "longest_streak": stats["longest_streak"],
         "total_prayers": stats["total_prayers"],
@@ -1412,9 +1426,14 @@ def api_submit_attendance():
     today = datetime.now(zone).date()
 
     now = datetime.now(zone)
+    if now < start_dt(tz):
+        return jsonify(
+            error=f"Today's Fajr snap opens at {FAJR_START_TIME} local time. "
+                  f"You can submit between {FAJR_START_TIME} and {FAJR_DEADLINE}."
+        ), 400
     if now >= deadline_dt(tz):
         return jsonify(error=f"Today's deadline was {FAJR_DEADLINE} and has passed. "
-                             "The Fajr day is over — be on time tomorrow, insha'Allah!"), 400
+                             f"Submit between {FAJR_START_TIME} and {FAJR_DEADLINE} tomorrow, insha'Allah!"), 400
 
     existing = _data(db_call(
         lambda c: c.table("attendances").select("id")
@@ -1689,6 +1708,7 @@ def api_sadaqah():
     return jsonify({
         "timezone": tz,
         "today": local_today(tz).isoformat(),
+        "start_time": FAJR_START_TIME,
         "deadline": FAJR_DEADLINE,
         "missed_dates": summary["missed_dates"],
         "pending_dates": summary["pending_dates"],

@@ -203,7 +203,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     if (dashboard || history) {
       applyAttendancePayload(
-        dashboard || cachedDash || { today: localIsoDate(new Date()), timezone: '', today_status: 'pending', deadline: '12:00' },
+        dashboard || cachedDash || { today: localIsoDate(new Date()), timezone: '', today_status: 'pending', start_time: '01:00', deadline: '09:00' },
         history || cachedHist || { dates: [], entries: [], timezone: '' }
       );
     }
@@ -243,13 +243,19 @@ document.addEventListener('DOMContentLoaded', function () {
     } else if (data.today_status === 'missed') {
       pill.className = 'pill pill-missed';
       pill.textContent = 'Missed';
-      text.textContent = "Today's deadline (" + (data.deadline || '12:00') + ') has passed. Submit before ' + (data.deadline || '12:00') + ' local time tomorrow to count toward your streak, insha\'Allah.';
+      text.textContent = "Today's deadline (" + (data.deadline || '09:00') + ') has passed. Submit between ' + (data.start_time || '01:00') + ' and ' + (data.deadline || '09:00') + ' local time tomorrow to count toward your streak, insha\'Allah.';
+      tsEl.hidden = true;
+      uploadCard.hidden = false;
+    } else if (data.window_open === false) {
+      pill.className = 'pill pill-pending';
+      pill.textContent = 'Opens ' + (data.start_time || '01:00');
+      text.textContent = "Today's Fajr snap window opens at " + (data.start_time || '01:00') + ' and closes at ' + (data.deadline || '09:00') + ' local time.';
       tsEl.hidden = true;
       uploadCard.hidden = false;
     } else {
       pill.className = 'pill pill-pending';
       pill.textContent = 'Pending';
-      text.textContent = 'Prayed Fajr today? Open the camera and snap a mosque photo before ' + (data.deadline || '12:00') + ' local time.';
+      text.textContent = 'Prayed Fajr today? Open the camera and snap a mosque photo between ' + (data.start_time || '01:00') + ' and ' + (data.deadline || '09:00') + ' local time.';
       tsEl.hidden = true;
       uploadCard.hidden = false;
     }
