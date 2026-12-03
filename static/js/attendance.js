@@ -203,7 +203,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     if (dashboard || history) {
       applyAttendancePayload(
-        dashboard || cachedDash || { today: localIsoDate(new Date()), timezone: '', today_status: 'pending', start_time: '01:00', deadline: '09:00' },
+        dashboard || cachedDash || { today: localIsoDate(new Date()), timezone: '', today_status: 'pending', start_time: '01:00', deadline: '08:00' },
         history || cachedHist || { dates: [], entries: [], timezone: '' }
       );
     }
@@ -223,6 +223,9 @@ document.addEventListener('DOMContentLoaded', function () {
     const text = $('statusText');
     const tsEl = $('todayTimestamp');
     const proofWrap = $('proofPhotoWrap');
+    const windowClosedBox = $('windowClosedBox');
+    const startLabel = data.start_time || '01:00';
+    const endLabel = data.deadline || '08:00';
 
     if (data.today_status === 'completed') {
       stopStream();
@@ -235,29 +238,46 @@ document.addEventListener('DOMContentLoaded', function () {
       } else {
         tsEl.hidden = true;
       }
+      if (windowClosedBox) windowClosedBox.hidden = true;
       uploadCard.hidden = true;
       if (data.photo_url) {
         $('proofPhoto').src = data.photo_url;
         proofWrap.hidden = false;
       }
     } else if (data.today_status === 'missed') {
+      resetToStart();
       pill.className = 'pill pill-missed';
-      pill.textContent = 'Missed';
-      text.textContent = "Today's deadline (" + (data.deadline || '09:00') + ') has passed. Submit between ' + (data.start_time || '01:00') + ' and ' + (data.deadline || '09:00') + ' local time tomorrow to count toward your streak, insha\'Allah.';
+      pill.textContent = 'Deadline Over';
+      text.textContent = "Today's deadline (" + endLabel + ') is over — snap cannot be sent. From tomorrow, insha\'Allah, don\'t miss!';
       tsEl.hidden = true;
       uploadCard.hidden = false;
+      cameraStartWrap.hidden = true;
+      if (windowClosedBox) {
+        windowClosedBox.textContent = "Snap closed after " + endLabel + ". Today's deadline is over — from tomorrow (" + startLabel + " – " + endLabel + "), insha'Allah, don't miss!";
+        windowClosedBox.hidden = false;
+      }
     } else if (data.window_open === false) {
+      resetToStart();
       pill.className = 'pill pill-pending';
-      pill.textContent = 'Opens ' + (data.start_time || '01:00');
-      text.textContent = "Today's Fajr snap window opens at " + (data.start_time || '01:00') + ' and closes at ' + (data.deadline || '09:00') + ' local time.';
+      pill.textContent = 'Opens ' + startLabel;
+      text.textContent = "Today's Fajr snap window opens at " + startLabel + ' and closes at ' + endLabel + ' local time.';
       tsEl.hidden = true;
       uploadCard.hidden = false;
+      cameraStartWrap.hidden = true;
+      if (windowClosedBox) {
+        windowClosedBox.textContent = 'Camera snap opens at ' + startLabel + ' and closes at ' + endLabel + ' local time.';
+        windowClosedBox.hidden = false;
+      }
     } else {
       pill.className = 'pill pill-pending';
       pill.textContent = 'Pending';
-      text.textContent = 'Prayed Fajr today? Open the camera and snap a mosque photo between ' + (data.start_time || '01:00') + ' and ' + (data.deadline || '09:00') + ' local time.';
+      text.textContent = 'Prayed Fajr today? Open the camera and snap a mosque photo between ' + startLabel + ' and ' + endLabel + ' local time.';
       tsEl.hidden = true;
+      if (windowClosedBox) windowClosedBox.hidden = true;
       uploadCard.hidden = false;
+      if (cameraLiveWrap.hidden && previewWrap.hidden) {
+        cameraStartWrap.hidden = false;
+      }
     }
   }
 

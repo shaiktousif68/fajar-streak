@@ -773,11 +773,11 @@ with appmod.app.test_request_context("/api/attendance/submit"), \
         f"-> {code_missing} {resp_missing.get_json()}",
     )
 
-# ---- 13. Snap window (01:00 to 09:00) enforcement ---------------------------
+# ---- 13. Snap window (01:00 to 08:00) enforcement ---------------------------
 check(
-    "default Fajr window parses 01:00 start and 09:00 deadline",
+    "default Fajr window parses 01:00 start and 08:00 deadline",
     appmod._parse_hhmm(None, 1, 0) == ("01:00", 1, 0)
-    and appmod._parse_hhmm(None, 9, 0) == ("09:00", 9, 0)
+    and appmod._parse_hhmm(None, 8, 0) == ("08:00", 8, 0)
     and appmod.start_dt("UTC").hour == appmod.START_HOUR,
 )
 
@@ -785,7 +785,7 @@ with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
      patch.object(appmod, "SUPABASE_ANON_KEY", "anon-key"), \
      patch.object(appmod, "SUPABASE_SERVICE_ROLE_KEY", "srv-key"), \
      patch.object(appmod, "start_dt", return_value=datetime(2026, 12, 3, 1, 0, tzinfo=timezone.utc)), \
-     patch.object(appmod, "deadline_dt", return_value=datetime(2026, 12, 3, 9, 0, tzinfo=timezone.utc)), \
+     patch.object(appmod, "deadline_dt", return_value=datetime(2026, 12, 3, 8, 0, tzinfo=timezone.utc)), \
      patch.object(appmod, "datetime", wraps=datetime) as win_dt:
     with appmod.app.test_client() as sc_win:
         with sc_win.session_transaction() as sess:
@@ -795,9 +795,9 @@ with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
         early_r = sc_win.post("/api/attendance/submit", data={"photo": (io.BytesIO(buf.getvalue()), "snap.jpg")}, content_type="multipart/form-data")
         check("snap submission rejected before 01:00 AM start time", early_r.status_code == 400 and "opens at" in (early_r.get_json() or {}).get("error", "").lower(), f"-> {early_r.status_code} {early_r.get_json()}")
 
-        win_dt.now.return_value = datetime(2026, 12, 3, 9, 5, tzinfo=timezone.utc)
+        win_dt.now.return_value = datetime(2026, 12, 3, 8, 5, tzinfo=timezone.utc)
         late_r = sc_win.post("/api/attendance/submit", data={"photo": (io.BytesIO(buf.getvalue()), "snap.jpg")}, content_type="multipart/form-data")
-        check("snap submission rejected at/after 09:00 AM deadline", late_r.status_code == 400 and "deadline" in (late_r.get_json() or {}).get("error", "").lower(), f"-> {late_r.status_code} {late_r.get_json()}")
+        check("snap submission rejected at/after 08:00 AM deadline", late_r.status_code == 400 and "insha'allah" in (late_r.get_json() or {}).get("error", "").lower(), f"-> {late_r.status_code} {late_r.get_json()}")
 
 print()
 if failures:

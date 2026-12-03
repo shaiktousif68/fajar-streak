@@ -9,7 +9,7 @@ Set these environment variables (see .env.example):
   SUPABASE_SERVICE_ROLE_KEY   Supabase Dashboard > Settings > API Keys
   SECRET_KEY                  long random string for Flask sessions
   FAJR_START_TIME             daily snap window start, e.g. 01:00 (user's local time)
-  FAJR_DEADLINE               daily submission deadline, e.g. 09:00 (user's local time)
+  FAJR_DEADLINE               daily submission deadline, e.g. 08:00 (user's local time)
 """
 
 import hmac
@@ -107,9 +107,9 @@ def _parse_hhmm(raw, default_hour, default_minute):
     return f"{default_hour:02d}:{default_minute:02d}", default_hour, default_minute
 
 
-# Daily snap window in the user's local timezone ("01:00" to "09:00").
+# Daily snap window in the user's local timezone ("01:00" to "08:00").
 FAJR_START_TIME, START_HOUR, START_MINUTE = _parse_hhmm(os.environ.get("FAJR_START_TIME"), 1, 0)
-FAJR_DEADLINE, DEADLINE_HOUR, DEADLINE_MINUTE = _parse_hhmm(os.environ.get("FAJR_DEADLINE"), 9, 0)
+FAJR_DEADLINE, DEADLINE_HOUR, DEADLINE_MINUTE = _parse_hhmm(os.environ.get("FAJR_DEADLINE"), 8, 0)
 
 # Friend code alphabet: no 0/O/1/I to avoid confusion.
 FRIEND_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -1432,8 +1432,10 @@ def api_submit_attendance():
                   f"You can submit between {FAJR_START_TIME} and {FAJR_DEADLINE}."
         ), 400
     if now >= deadline_dt(tz):
-        return jsonify(error=f"Today's deadline was {FAJR_DEADLINE} and has passed. "
-                             f"Submit between {FAJR_START_TIME} and {FAJR_DEADLINE} tomorrow, insha'Allah!"), 400
+        return jsonify(
+            error=f"Today's deadline ({FAJR_DEADLINE}) is over — snap cannot be sent. "
+                  "From tomorrow, insha'Allah, don't miss!"
+        ), 400
 
     existing = _data(db_call(
         lambda c: c.table("attendances").select("id")

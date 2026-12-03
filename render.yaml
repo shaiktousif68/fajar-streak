@@ -13,8 +13,10 @@ services:
     envVars:
       - key: SECRET_KEY
         generateValue: true
+      - key: FAJR_START_TIME
+        value: "01:00"
       - key: FAJR_DEADLINE
-        value: "10:00"
+        value: "08:00"
       - key: SESSION_COOKIE_SECURE
         value: "true"
       - key: PHOTO_RETENTION_DAYS
