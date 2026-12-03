@@ -203,7 +203,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     if (dashboard || history) {
       applyAttendancePayload(
-        dashboard || cachedDash || { today: localIsoDate(new Date()), timezone: '', today_status: 'pending', start_time: '02:00', deadline: '08:00' },
+        dashboard || cachedDash || { today: localIsoDate(new Date()), timezone: '', today_status: 'pending', start_time: '02:00', deadline: '09:00' },
         history || cachedHist || { dates: [], entries: [], timezone: '' }
       );
     }
@@ -225,7 +225,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const proofWrap = $('proofPhotoWrap');
     const windowClosedBox = $('windowClosedBox');
     const startLabel = data.start_time || '02:00';
-    const endLabel = data.deadline || '08:00';
+    const endLabel = data.deadline || '09:00';
 
     if (data.today_status === 'completed') {
       stopStream();
@@ -381,8 +381,8 @@ document.addEventListener('DOMContentLoaded', function () {
   });
 
   function compressCapturedCanvas(sourceVideo, onDone) {
-    const TARGET_BYTES = 480 * 1024; // target ~300-500 KB
-    const MAX_DIM = 1280;
+    const TARGET_BYTES = 220 * 1024; // fast mobile upload & quick snap view
+    const MAX_DIM = 960;
     let w = sourceVideo.videoWidth;
     let h = sourceVideo.videoHeight;
     if (Math.max(w, h) > MAX_DIM) {
@@ -396,7 +396,7 @@ document.addEventListener('DOMContentLoaded', function () {
     canvas.height = h;
     canvas.getContext('2d').drawImage(sourceVideo, 0, 0, w, h);
 
-    const qualities = [0.86, 0.76, 0.68, 0.60];
+    const qualities = [0.82, 0.72, 0.62];
     function tryQuality(idx) {
       canvas.toBlob(function (blob) {
         if (!blob) return onDone(null);

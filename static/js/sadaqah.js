@@ -105,6 +105,14 @@ document.addEventListener('DOMContentLoaded', async function () {
     }
     list.innerHTML = rows.map(function (r) {
       const who = escapeHtml(r.name) + (r.is_own ? ' (You)' : '');
+      let fajrInfo = 'Fajr pending';
+      if (r.today_status === 'completed') {
+        fajrInfo = 'Prayed Fajr ✓ · ' + escapeHtml(r.streak || 0) + 'd streak';
+      } else if (r.missed_today || r.today_status === 'missed') {
+        fajrInfo = 'Missed Fajr · Streak Broken';
+      } else if (r.total_missed > 0) {
+        fajrInfo = escapeHtml(r.total_missed) + ' missed Fajr';
+      }
       let badge = '<span class="pill pill-pending pill-xs">No missed Fajr</span>';
       if (r.sadaqah_status === 'pending' || r.sadaqah_status === 'done') {
         badge = sadaqahBadgeHtml(r.sadaqah_status, r.pending_sadaqah_count, r.total_sadaqah_paid_inr);
@@ -114,7 +122,7 @@ document.addEventListener('DOMContentLoaded', async function () {
           avatarHtml(r.name, r.avatar_url, 'avatar avatar-sm') +
           '<div class="friend-meta">' +
             '<div class="friend-name">' + who + '</div>' +
-            '<div class="friend-sub">Total paid: ₹' + escapeHtml(r.total_sadaqah_paid_inr || 0) + '</div>' +
+            '<div class="friend-sub">' + fajrInfo + ' · Total paid: ₹' + escapeHtml(r.total_sadaqah_paid_inr || 0) + '</div>' +
           '</div>' +
           badge +
         '</div>'

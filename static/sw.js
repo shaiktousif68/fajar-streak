@@ -1,5 +1,5 @@
 /* Fajr Streak - Service Worker (PWA) */
-const CACHE = "fajr-streak-v18";
+const CACHE = "fajr-streak-v24";
 const CORE_ASSETS = [
   "/static/css/style.css",
   "/static/js/app.js",
@@ -63,7 +63,23 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Static assets: cache-first, populate the cache on first fetch.
+  // CSS & JS: network-first so updates take effect immediately, with cache fallback offline.
+  if (url.pathname.startsWith("/static/css/") || url.pathname.startsWith("/static/js/")) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request))
+    );
+    return;
+  }
+
+  // Other static assets (icons): cache-first, populate the cache on first fetch.
   event.respondWith(
     caches.match(request).then((cached) => {
       if (cached) return cached;

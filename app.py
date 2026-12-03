@@ -9,7 +9,7 @@ Set these environment variables (see .env.example):
   SUPABASE_SERVICE_ROLE_KEY   Supabase Dashboard > Settings > API Keys
   SECRET_KEY                  long random string for Flask sessions
   FAJR_START_TIME             daily snap window start, e.g. 02:00 (user's local time)
-  FAJR_DEADLINE               daily submission deadline, e.g. 08:00 (user's local time)
+  FAJR_DEADLINE               daily submission deadline, e.g. 09:00 (user's local time)
 """
 
 import hmac
@@ -23,6 +23,7 @@ import threading
 import time as _time
 import traceback
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timedelta, timezone
 from functools import wraps
 from zoneinfo import ZoneInfo
@@ -107,16 +108,17 @@ def _parse_hhmm(raw, default_hour, default_minute):
     return f"{default_hour:02d}:{default_minute:02d}", default_hour, default_minute
 
 
-# Daily snap window in the user's local timezone ("02:00" to "08:00").
+# Daily snap window in the user's local timezone ("02:00" to "09:00").
 FAJR_START_TIME, START_HOUR, START_MINUTE = _parse_hhmm(os.environ.get("FAJR_START_TIME"), 2, 0)
-FAJR_DEADLINE, DEADLINE_HOUR, DEADLINE_MINUTE = _parse_hhmm(os.environ.get("FAJR_DEADLINE"), 8, 0)
+FAJR_DEADLINE, DEADLINE_HOUR, DEADLINE_MINUTE = _parse_hhmm(os.environ.get("FAJR_DEADLINE"), 9, 0)
+MAX_FRIEND_SNAP_VIEWS = 2
 
 # Friend code alphabet: no 0/O/1/I to avoid confusion.
 FRIEND_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ALLOWED_IMAGE_EXT = {"png", "jpg", "jpeg", "webp"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
-MAX_UPLOAD_DIM = 1280  # longest edge after resize
-PHOTO_TARGET_BYTES = 500 * 1024  # ~300-500 KB target for full mosque photos
+MAX_UPLOAD_DIM = 960  # longest edge after resize (fast mobile load)
+PHOTO_TARGET_BYTES = 220 * 1024  # compact ~150-220 KB target for full mosque photos
 THUMB_MAX_DIM = 320
 THUMB_QUALITY = 72
 PHOTO_RETENTION_DAYS = int(os.environ.get("PHOTO_RETENTION_DAYS", "30"))
@@ -236,26 +238,27 @@ def _reset_cached_user_clients():
 def _teardown_supabase_clients(_exc=None):
     if not has_request_context():
         return
-    admin = g.pop("_supabase_admin", None)
-    if admin is not None:
-        _close_supabase_client(admin)
     _reset_cached_user_clients()
 
 
+_admin_lock = threading.Lock()
+_admin_clients = {}
+
+
 def get_admin():
-    """Service-role client (bypasses RLS). Used ONLY for auth, storage signing
-    and privileged bookkeeping. Never exposed to the browser."""
+    """Service-role client (bypasses RLS). Kept warm across requests for fast TLS/HTTP reuse."""
     missing = _missing_supabase_config()
     if missing:
         raise RuntimeError(f"Supabase is not configured (missing: {', '.join(missing)})")
-    if has_request_context():
-        cached = getattr(g, "_supabase_admin", None)
-        if cached is not None:
-            return cached
-    client = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, _client_options())
-    if has_request_context():
-        g._supabase_admin = client
-    return client
+    key = (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+    with _admin_lock:
+        client = _admin_clients.get(key)
+        if client is None:
+            client = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, _client_options())
+            if len(_admin_clients) > 4:
+                _admin_clients.clear()
+            _admin_clients[key] = client
+        return client
 
 
 def get_user_client(access_token):
@@ -362,15 +365,35 @@ def db_call(fn):
 
 
 ATTENDANCE_FULL_COLS = "id,attendance_date,photo_path,thumb_path,photo_expired_at,created_at"
+_schema_cache_lock = threading.Lock()
+_schema_fallback_until = {}
+
+
+def _use_schema_fallback(flag):
+    if os.environ.get("FLASK_TESTING", "").lower() == "true":
+        return False
+    with _schema_cache_lock:
+        return _schema_fallback_until.get(flag, 0.0) > _time.monotonic()
+
+
+def _mark_schema_fallback(flag, ttl=300.0):
+    if os.environ.get("FLASK_TESTING", "").lower() == "true":
+        return
+    with _schema_cache_lock:
+        _schema_fallback_until[flag] = _time.monotonic() + ttl
 
 
 def _query_attendances(cols, build_fn):
     """Query `attendances` and safely fall back if `thumb_path`/`photo_expired_at` are not migrated yet."""
+    has_ext = "thumb_path" in cols or "photo_expired_at" in cols
+    fallback_cols = cols.replace(",thumb_path", "").replace(",photo_expired_at", "")
+    if has_ext and _use_schema_fallback("att_ext"):
+        return _data(db_call(lambda c: build_fn(c, fallback_cols)), []) or []
     try:
         return _data(db_call(lambda c: build_fn(c, cols)), []) or []
     except Exception as e:
-        if _is_missing_column_error(e) and ("thumb_path" in cols or "photo_expired_at" in cols):
-            fallback_cols = cols.replace(",thumb_path", "").replace(",photo_expired_at", "")
+        if _is_missing_column_error(e) and has_ext:
+            _mark_schema_fallback("att_ext")
             return _data(db_call(lambda c: build_fn(c, fallback_cols)), []) or []
         raise
 
@@ -490,20 +513,41 @@ def _cache_invalidate_signed_urls(bucket, paths):
             _signed_url_cache.pop((bucket, p), None)
 
 
+def _is_not_found_storage_error(e):
+    msg = str(e).lower()
+    return "nosuchkey" in msg or "not_found" in msg or "object not found" in msg
+
+
 def signed_url(bucket, path, expiry=3600):
     if not path:
         return None
+    if has_request_context():
+        g._last_sign_not_found = False
     cached = _cache_get_signed_url(bucket, path)
     if cached:
         return cached
-    try:
-        res = get_admin().storage.from_(bucket).create_signed_url(path, expiry)
-        url = res.get("signedURL") or res.get("signed_url") if isinstance(res, dict) else getattr(res, "signed_url", None)
-        _cache_set_signed_url(bucket, path, url, expiry)
-        return url
-    except Exception as e:
-        logger.warning("create_signed_url failed for %s/%s: %s", bucket, path, e)
-        return None
+    for attempt in range(2):
+        try:
+            res = get_admin().storage.from_(bucket).create_signed_url(path, expiry)
+            url = res.get("signedURL") or res.get("signed_url") if isinstance(res, dict) else getattr(res, "signed_url", None)
+            if isinstance(url, str):
+                url = url.strip()
+                if url.startswith("/") and SUPABASE_URL:
+                    url = f"{SUPABASE_URL}/storage/v1{url}"
+            if url:
+                _cache_set_signed_url(bucket, path, url, expiry)
+                return url
+            return None
+        except Exception as e:
+            if attempt == 0 and _is_transient_network_error(e):
+                _reset_cached_admin()
+                _time.sleep(0.1)
+                continue
+            if has_request_context() and _is_not_found_storage_error(e):
+                g._last_sign_not_found = True
+            logger.warning("create_signed_url failed for %s/%s: %s", bucket, path, e)
+            return None
+    return None
 
 
 def signed_urls_map(bucket, paths, expiry=3600):
@@ -716,9 +760,9 @@ def process_attendance_photo(file):
 
 
 def _reset_cached_admin():
-    if not has_request_context():
-        return
-    admin = g.pop("_supabase_admin", None)
+    key = (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+    with _admin_lock:
+        admin = _admin_clients.pop(key, None)
     if admin is not None:
         _close_supabase_client(admin)
 
@@ -960,8 +1004,11 @@ def friends_with_streaks(limit=None, include_thumbs=True):
             "longest_streak": longest,
             "today_status": "completed" if submitted else ("missed" if missed else "pending"),
             "today_attendance_id": today_attendance_id,
-            "_today_thumb_path": today_thumb_path,
             "today_thumb_url": None,
+            "snap_view_count": 0,
+            "snap_views_left": MAX_FRIEND_SNAP_VIEWS if (today_attendance_id and not today_photo_expired) else 0,
+            "today_snap_viewed": False,
+            "can_view_snap": bool(today_attendance_id and not today_photo_expired),
             "today_photo_expired": today_photo_expired,
             "today_submitted_at": today_submitted_at,
             "pending_sadaqah_count": pending_sadaqah_count,
@@ -970,15 +1017,57 @@ def friends_with_streaks(limit=None, include_thumbs=True):
             "friend_since": created_by.get(fid),
         })
 
-    if include_thumbs and thumb_paths:
-        url_map = signed_urls_map("mosque-proofs", thumb_paths)
+    # Do not expose friend mosque photos inline: allow at most MAX_FRIEND_SNAP_VIEWS (2) views per snap.
+    snap_att_ids = [item["today_attendance_id"] for item in out if item.get("can_view_snap")]
+    if snap_att_ids and not _use_schema_fallback("snap_views_missing"):
+        view_counts = {}
+        try:
+            if _use_schema_fallback("snap_views_col"):
+                vrows = _data(db_call(
+                    lambda c: c.table("snap_views")
+                    .select("attendance_id")
+                    .eq("viewer_id", uid)
+                    .in_("attendance_id", snap_att_ids)
+                    .execute()
+                ), []) or []
+            else:
+                try:
+                    vrows = _data(db_call(
+                        lambda c: c.table("snap_views")
+                        .select("attendance_id,view_count")
+                        .eq("viewer_id", uid)
+                        .in_("attendance_id", snap_att_ids)
+                        .execute()
+                    ), []) or []
+                except Exception as col_err:
+                    if _is_missing_column_error(col_err):
+                        _mark_schema_fallback("snap_views_col")
+                        vrows = _data(db_call(
+                            lambda c: c.table("snap_views")
+                            .select("attendance_id")
+                            .eq("viewer_id", uid)
+                            .in_("attendance_id", snap_att_ids)
+                            .execute()
+                        ), []) or []
+                    else:
+                        raise
+            for r in vrows:
+                aid = r.get("attendance_id")
+                if aid:
+                    view_counts[aid] = max(1, int(r.get("view_count") or 1))
+        except Exception as e:
+            if _is_schema_or_perm_error(e):
+                _mark_schema_fallback("snap_views_missing")
+            logger.debug("Snap view lookup skipped: %s", _safe_err_msg(e))
         for item in out:
-            tp = item.pop("_today_thumb_path", None)
-            if tp:
-                item["today_thumb_url"] = url_map.get(tp)
-    else:
-        for item in out:
-            item.pop("_today_thumb_path", None)
+            aid = item.get("today_attendance_id")
+            if aid and aid in view_counts:
+                cnt = view_counts[aid]
+                left = max(0, MAX_FRIEND_SNAP_VIEWS - cnt)
+                item["snap_view_count"] = cnt
+                item["snap_views_left"] = left
+                item["today_snap_viewed"] = cnt >= MAX_FRIEND_SNAP_VIEWS
+                item["can_view_snap"] = left > 0
 
     out.sort(key=_leaderboard_sort_key, reverse=True)
     if limit:
@@ -1526,13 +1615,19 @@ def api_submit_attendance():
     tok = secrets.token_hex(4)
     photo_path = f"{uid}/{today.isoformat()}-{tok}.jpg"
     thumb_path = f"{uid}/thumbs/{today.isoformat()}-{tok}.jpg"
-    if not upload_bytes("mosque-proofs", photo_path, image_bytes, mime, overwrite=False):
-        return _upload_failure_response("Could not upload your photo. Please try again.", "mosque-proofs")
-    if not upload_bytes("mosque-proofs", thumb_path, thumb_bytes, mime, overwrite=False):
-        try:
-            get_admin().storage.from_("mosque-proofs").remove([photo_path])
-        except Exception:
-            pass
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        thumb_future = pool.submit(upload_bytes, "mosque-proofs", thumb_path, thumb_bytes, mime, False)
+        photo_ok = upload_bytes("mosque-proofs", photo_path, image_bytes, mime, overwrite=False)
+        thumb_ok = thumb_future.result()
+    if not photo_ok or not thumb_ok:
+        cleanup_paths = ([photo_path] if photo_ok else []) + ([thumb_path] if thumb_ok else [])
+        if cleanup_paths:
+            try:
+                get_admin().storage.from_("mosque-proofs").remove(cleanup_paths)
+            except Exception:
+                pass
+        if not photo_ok:
+            return _upload_failure_response("Could not upload your photo. Please try again.", "mosque-proofs")
         return _upload_failure_response("Could not upload photo thumbnail. Please try again.", "mosque-proofs")
 
     server_utc_now = datetime.now(timezone.utc).isoformat()
@@ -1632,9 +1727,10 @@ def api_attendance_history():
 @app.get("/api/attendance/photo/<attendance_id>")
 @login_required
 def api_attendance_photo_by_id(attendance_id):
-    """Return a short-lived signed URL for the full original photo on demand (owner or accepted friend via RLS)."""
+    """Return a short-lived signed URL for the full original photo on demand (up to 2 views for friends)."""
+    uid = current_user()["id"]
     rows = _query_attendances(
-        "id,user_id,attendance_date,photo_path,photo_expired_at,created_at",
+        "id,user_id,attendance_date,photo_path,thumb_path,photo_expired_at,created_at",
         lambda c, cols: c.table("attendances").select(cols).eq("id", attendance_id).limit(1).execute(),
     )
     rec = rows[0] if rows else None
@@ -1645,15 +1741,147 @@ def api_attendance_photo_by_id(attendance_id):
     if expired:
         return jsonify(
             expired=True,
+            already_viewed=False,
             photo_url=None,
             attendance_date=rec.get("attendance_date"),
             created_at=rec.get("created_at"),
             message="This photo expired after 30 days. The attendance record is preserved.",
         )
 
+    is_friend_view = rec.get("user_id") != uid
+    url_expiry = 120 if is_friend_view else 3600
+    view_count = 0
+    views_left = None
+    existing_view = None
+    prev_count = 0
+    thumb_path = rec.get("thumb_path") if rec.get("thumb_path") != rec.get("photo_path") else None
+
+    def _lookup_friend_view(token):
+        if _use_schema_fallback("snap_views_missing"):
+            return None
+        client = get_user_client(token)
+        try:
+            if _use_schema_fallback("snap_views_col"):
+                return _first(
+                    client.table("snap_views")
+                    .select("attendance_id")
+                    .eq("attendance_id", attendance_id)
+                    .eq("viewer_id", uid)
+                    .limit(1)
+                    .execute()
+                )
+            try:
+                return _first(
+                    client.table("snap_views")
+                    .select("attendance_id,view_count")
+                    .eq("attendance_id", attendance_id)
+                    .eq("viewer_id", uid)
+                    .limit(1)
+                    .execute()
+                )
+            except Exception as col_err:
+                if _is_missing_column_error(col_err):
+                    _mark_schema_fallback("snap_views_col")
+                    return _first(
+                        client.table("snap_views")
+                        .select("attendance_id")
+                        .eq("attendance_id", attendance_id)
+                        .eq("viewer_id", uid)
+                        .limit(1)
+                        .execute()
+                    )
+                raise
+        except Exception as view_err:
+            if _is_schema_or_perm_error(view_err):
+                _mark_schema_fallback("snap_views_missing")
+            logger.debug("Snap view check skipped: %s", _safe_err_msg(view_err))
+            return None
+
+    token = current_user().get("access_token")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        view_future = pool.submit(_lookup_friend_view, token) if is_friend_view else None
+        thumb_future = pool.submit(signed_url, "mosque-proofs", thumb_path, url_expiry) if thumb_path else None
+        photo_url = signed_url("mosque-proofs", rec["photo_path"], expiry=url_expiry)
+        if view_future is not None:
+            existing_view = view_future.result()
+        thumb_url = thumb_future.result() if thumb_future is not None else None
+
+    if is_friend_view:
+        prev_count = int(existing_view.get("view_count") or 1) if existing_view else 0
+        if prev_count >= MAX_FRIEND_SNAP_VIEWS:
+            return jsonify(
+                expired=False,
+                already_viewed=True,
+                limited_view=True,
+                view_count=prev_count,
+                max_views=MAX_FRIEND_SNAP_VIEWS,
+                views_left=0,
+                photo_url=None,
+                attendance_date=rec.get("attendance_date"),
+                created_at=rec.get("created_at"),
+                message=f"Already viewed {MAX_FRIEND_SNAP_VIEWS} times — this Fajr snap is no longer available.",
+            )
+
+    if not photo_url and thumb_url:
+        photo_url = thumb_url
+    if not photo_url:
+        if has_request_context() and getattr(g, "_last_sign_not_found", False):
+            return jsonify(error="This snap photo is no longer available in storage."), 404
+        return jsonify(error="Could not load this Fajr snap photo right now. Please try again."), 502
+
+    if is_friend_view and not _use_schema_fallback("snap_views_missing"):
+        view_count = prev_count + 1
+        views_left = max(0, MAX_FRIEND_SNAP_VIEWS - view_count)
+        try:
+            if existing_view is None:
+                if _use_schema_fallback("snap_views_col"):
+                    db_call(
+                        lambda c: c.table("snap_views")
+                        .insert({"attendance_id": attendance_id, "viewer_id": uid})
+                        .execute()
+                    )
+                else:
+                    try:
+                        db_call(
+                            lambda c: c.table("snap_views")
+                            .insert({"attendance_id": attendance_id, "viewer_id": uid, "view_count": 1})
+                            .execute()
+                        )
+                    except Exception as write_err:
+                        if _is_missing_column_error(write_err):
+                            _mark_schema_fallback("snap_views_col")
+                            db_call(
+                                lambda c: c.table("snap_views")
+                                .insert({"attendance_id": attendance_id, "viewer_id": uid})
+                                .execute()
+                            )
+                        else:
+                            raise
+            else:
+                db_call(
+                    lambda c: c.table("snap_views")
+                    .update({"view_count": view_count})
+                    .eq("attendance_id", attendance_id)
+                    .eq("viewer_id", uid)
+                    .execute()
+                )
+        except Exception as view_err:
+            if _is_schema_or_perm_error(view_err):
+                _mark_schema_fallback("snap_views_missing")
+            logger.debug("Snap view write skipped: %s", _safe_err_msg(view_err))
+    elif is_friend_view:
+        view_count = prev_count + 1
+        views_left = max(0, MAX_FRIEND_SNAP_VIEWS - view_count)
+
     return jsonify(
         expired=False,
-        photo_url=signed_url("mosque-proofs", rec["photo_path"]),
+        already_viewed=False,
+        limited_view=is_friend_view,
+        view_count=view_count if is_friend_view else None,
+        max_views=MAX_FRIEND_SNAP_VIEWS if is_friend_view else None,
+        views_left=views_left,
+        photo_url=photo_url,
+        thumb_url=thumb_url,
         attendance_date=rec.get("attendance_date"),
         created_at=rec.get("created_at"),
     )
@@ -1753,30 +1981,93 @@ def api_sadaqah():
             "screenshot_url": url_map.get(path) if path else None,
         })
 
-    friends_status = [
-        {
-            "id": uid,
-            "name": profile.get("name") or user.get("name") or "You",
-            "avatar_url": avatar_url(profile.get("avatar_url")),
-            "is_own": True,
-            "pending_sadaqah_count": len(summary["pending_dates"]),
-            "total_sadaqah_paid_inr": summary["total_paid_inr"],
-            "sadaqah_status": _sadaqah_status_for(len(summary["pending_dates"]), summary["total_paid_inr"]),
-        }
-    ]
+    friends_status = []
     try:
-        for f in friends_with_streaks(include_thumbs=False):
+        all_profs = _data(
+            admin.table("profiles").select("id,name,avatar_url,timezone,created_at").execute(),
+            [],
+        ) or []
+        all_att = _data(
+            admin.table("attendances").select("user_id,attendance_date").execute(),
+            [],
+        ) or []
+        all_sad = _data(
+            admin.table("sadaqah_proofs").select("user_id,missed_date,amount_inr").execute(),
+            [],
+        ) or []
+
+        att_map = defaultdict(list)
+        for r in all_att:
+            att_map[r["user_id"]].append(r["attendance_date"])
+        sad_map = defaultdict(list)
+        for r in all_sad:
+            sad_map[r["user_id"]].append(r)
+
+        for p in all_profs:
+            pid = p.get("id")
+            if not pid:
+                continue
+            ptz = p.get("timezone") or "UTC"
+            ptoday = local_today(ptz)
+            pnow = datetime.now(user_zone(ptz))
+            pdates = att_map.get(pid, [])
+            psub = ptoday.isoformat() in pdates
+            pmissed = (not psub) and pnow >= deadline_dt(ptz)
+            pstreak, plongest = compute_streaks(pdates, ptoday, pmissed)
+            pjoined = _parse_iso_in_zone(p.get("created_at"), ptz)
+            pmissed_dates = compute_missed_dates(
+                pdates,
+                ptoday,
+                today_missed=pmissed,
+                joined_local_dt=pjoined,
+                deadline_time=time(DEADLINE_HOUR, DEADLINE_MINUTE),
+            )
+            ppaid_rows = sad_map.get(pid, [])
+            ppaid_dates = {r["missed_date"] for r in ppaid_rows}
+            ppending_cnt = sum(1 for d in pmissed_dates if d not in ppaid_dates)
+            ppaid_inr = sum(int(r.get("amount_inr") or 0) for r in ppaid_rows)
             friends_status.append({
-                "id": f["id"],
-                "name": f["name"],
-                "avatar_url": f["avatar_url"],
-                "is_own": False,
-                "pending_sadaqah_count": f["pending_sadaqah_count"],
-                "total_sadaqah_paid_inr": f["total_sadaqah_paid_inr"],
-                "sadaqah_status": f["sadaqah_status"],
+                "id": pid,
+                "name": p.get("name") or ("You" if pid == uid else "Member"),
+                "avatar_url": avatar_url(p.get("avatar_url")),
+                "is_own": pid == uid,
+                "streak": pstreak,
+                "longest_streak": plongest,
+                "today_status": "completed" if psub else ("missed" if pmissed else "pending"),
+                "missed_today": pmissed,
+                "total_missed": len(pmissed_dates),
+                "pending_sadaqah_count": ppending_cnt,
+                "total_sadaqah_paid_inr": ppaid_inr,
+                "sadaqah_status": _sadaqah_status_for(ppending_cnt, ppaid_inr),
             })
+
+        friends_status.sort(
+            key=lambda x: (
+                1 if x["pending_sadaqah_count"] > 0 else 0,
+                1 if x["missed_today"] else 0,
+                1 if x["is_own"] else 0,
+                x["total_sadaqah_paid_inr"],
+            ),
+            reverse=True,
+        )
     except Exception as e:
-        logger.warning("Friends sadaqah status skipped: %s", _safe_err_msg(e))
+        logger.warning("Global missed/sadaqah status fallback to friends: %s", _safe_err_msg(e))
+        friends_status = [
+            {
+                "id": uid,
+                "name": profile.get("name") or user.get("name") or "You",
+                "avatar_url": avatar_url(profile.get("avatar_url")),
+                "is_own": True,
+                "streak": 0,
+                "longest_streak": 0,
+                "today_status": "pending",
+                "missed_today": False,
+                "total_missed": summary["total_missed"],
+                "pending_sadaqah_count": len(summary["pending_dates"]),
+                "total_sadaqah_paid_inr": summary["total_paid_inr"],
+                "sadaqah_status": _sadaqah_status_for(len(summary["pending_dates"]), summary["total_paid_inr"]),
+            }
+        ]
 
     return jsonify({
         "timezone": tz,
@@ -2287,6 +2578,9 @@ def cleanup_expired_attendance_photos(retention_days=PHOTO_RETENTION_DAYS, batch
                     att_id, _safe_err_msg(db_err),
                 )
     except Exception as e:
+        if _is_missing_column_error(e):
+            logger.info("Expired photo cleanup skipped until schema.sql migration is run.")
+            return {"processed": 0, "deleted_files": 0, "errors": 0, "skipped": "schema_migration_needed"}
         errors += 1
         logger.error("Expired photo cleanup query failed: %s", _safe_err_msg(e))
     finally:

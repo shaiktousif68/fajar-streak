@@ -83,6 +83,21 @@ create index if not exists sadaqah_proofs_user_date_idx on public.sadaqah_proofs
 create index if not exists sadaqah_proofs_created_idx on public.sadaqah_proofs (created_at desc);
 
 -- ----------------------------------------------------------------------------
+-- 4c) SNAP VIEWS  (tracks up to 2 views per friend per snap)
+-- ----------------------------------------------------------------------------
+create table if not exists public.snap_views (
+  attendance_id uuid not null references public.attendances (id) on delete cascade,
+  viewer_id     uuid not null references public.profiles (id) on delete cascade,
+  view_count    integer not null default 1 check (view_count >= 1),
+  viewed_at     timestamptz not null default now(),
+  primary key (attendance_id, viewer_id)
+);
+
+alter table public.snap_views add column if not exists view_count integer not null default 1;
+
+create index if not exists snap_views_viewer_idx on public.snap_views (viewer_id);
+
+-- ----------------------------------------------------------------------------
 -- 5) SECURITY DEFINER RPC  - lets a user look up a friend code WITHOUT being
 --    able to read other users' profiles (RLS blocks direct reads).
 --    Returns only id + name for an exact friend-code match.
@@ -109,7 +124,8 @@ grant select, insert, update, delete on
   public.friendships,
   public.friend_requests,
   public.attendances,
-  public.sadaqah_proofs
+  public.sadaqah_proofs,
+  public.snap_views
 to authenticated, service_role;
 
 grant execute on function public.get_profile_by_friend_code(text) to authenticated, service_role;
@@ -122,6 +138,7 @@ alter table public.friendships     enable row level security;
 alter table public.friend_requests enable row level security;
 alter table public.attendances     enable row level security;
 alter table public.sadaqah_proofs  enable row level security;
+alter table public.snap_views      enable row level security;
 
 -- PROFILES
 drop policy if exists "profiles_select_own" on public.profiles;
@@ -202,6 +219,20 @@ create policy "sadaqah_select_all"
 drop policy if exists "sadaqah_insert_own" on public.sadaqah_proofs;
 create policy "sadaqah_insert_own"
   on public.sadaqah_proofs for insert with check (auth.uid() = user_id);
+
+grant select, insert, update on public.snap_views to authenticated, service_role;
+-- FRIEND SNAP VIEWS (up to 2 views)
+drop policy if exists "snap_views_select_own" on public.snap_views;
+create policy "snap_views_select_own"
+  on public.snap_views for select using (auth.uid() = viewer_id);
+
+drop policy if exists "snap_views_insert_own" on public.snap_views;
+create policy "snap_views_insert_own"
+  on public.snap_views for insert with check (auth.uid() = viewer_id);
+
+drop policy if exists "snap_views_update_own" on public.snap_views;
+create policy "snap_views_update_own"
+  on public.snap_views for update using (auth.uid() = viewer_id);
 
 -- ----------------------------------------------------------------------------
 -- 7) STORAGE BUCKETS

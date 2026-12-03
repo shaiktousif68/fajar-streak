@@ -421,10 +421,42 @@ with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
         hdata = hr.get_json() or {}
         check("attendance history returns entries with created_at and signed thumb_url", hr.status_code == 200 and len(hdata.get("entries", [])) == 1 and hdata["entries"][0].get("created_at") == "2026-12-01T05:12:00+00:00" and "signed.local/mosque-proofs/u-me/thumbs/" in (hdata["entries"][0].get("thumb_url") or "") and hdata["entries"][0].get("expired") is False, f"-> {hr.status_code} {hdata}")
 
-        # On-demand original photo endpoint returns full photo signed URL
+        # On-demand friend snap allows 2 views: 1st & 2nd return URL, 3rd returns already_viewed=True
         orig_r = sc2.get("/api/attendance/photo/att-fr2")
         orig_j = orig_r.get_json() or {}
-        check("on-demand original photo endpoint returns full photo signed URL", orig_r.status_code == 200 and orig_j.get("expired") is False and orig_j.get("photo_url") == "https://signed.local/mosque-proofs/u-fr/2026-12-02.jpg", f"-> {orig_r.status_code} {orig_j}")
+        check("friend snap returns full photo signed URL on 1st view (1 left)", orig_r.status_code == 200 and orig_j.get("expired") is False and orig_j.get("limited_view") is True and orig_j.get("view_count") == 1 and orig_j.get("views_left") == 1 and orig_j.get("already_viewed") is False and orig_j.get("photo_url") == "https://signed.local/mosque-proofs/u-fr/2026-12-02.jpg", f"-> {orig_r.status_code} {orig_j}")
+        orig_r2 = sc2.get("/api/attendance/photo/att-fr2")
+        orig_j2 = orig_r2.get_json() or {}
+        check("friend snap returns full photo signed URL on 2nd view (0 left)", orig_r2.status_code == 200 and orig_j2.get("expired") is False and orig_j2.get("view_count") == 2 and orig_j2.get("views_left") == 0 and orig_j2.get("already_viewed") is False and orig_j2.get("photo_url") == "https://signed.local/mosque-proofs/u-fr/2026-12-02.jpg", f"-> {orig_r2.status_code} {orig_j2}")
+        orig_r3 = sc2.get("/api/attendance/photo/att-fr2")
+        orig_j3 = orig_r3.get_json() or {}
+        check("friend snap blocks 3rd view after 2 views", orig_r3.status_code == 200 and orig_j3.get("already_viewed") is True and orig_j3.get("views_left") == 0 and orig_j3.get("photo_url") is None, f"-> {orig_r3.status_code} {orig_j3}")
+
+        # Signed URL failure returns 502 error without consuming a friend snap view; missing object returns 404
+        with patch.object(appmod, "signed_url", return_value=None):
+            fail_r = sc2.get("/api/attendance/photo/att-fr1")
+            fail_j = fail_r.get_json() or {}
+            fr1_views = [v for v in sadaqah_store.get("snap_views", []) if v.get("attendance_id") == "att-fr1"]
+            check(
+                "failed signed URL returns 502 without consuming friend snap view",
+                fail_r.status_code == 502 and bool(fail_j.get("error")) and len(fr1_views) == 0,
+                f"-> {fail_r.status_code} {fail_j} views={fr1_views}",
+            )
+
+        def _missing_storage_sign(bucket, path, expiry=3600):
+            from flask import g, has_request_context
+            if has_request_context():
+                g._last_sign_not_found = True
+            return None
+
+        with patch.object(appmod, "signed_url", side_effect=_missing_storage_sign):
+            nf_r = sc2.get("/api/attendance/photo/att-fr1")
+            nf_j = nf_r.get_json() or {}
+            check(
+                "missing storage object returns 404 cleanly",
+                nf_r.status_code == 404 and "no longer available" in (nf_j.get("error") or "").lower(),
+                f"-> {nf_r.status_code} {nf_j}",
+            )
 
         # Submit attendance before deadline (uploads original + thumbnail)
         with patch.object(appmod, "datetime", wraps=datetime) as mock_dt:
@@ -471,29 +503,46 @@ with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
             fr_list = dj.get("friends") or []
             lb = dj.get("leaderboard") or []
             check(
-                "dashboard exposes friend thumbnail, sadaqah status, incoming requests, and leaderboard",
+                "dashboard keeps friend photo hidden inline, surfaces one-time snap state, sadaqah status, and leaderboard",
                 dash_r.status_code == 200
                 and len(fr_list) == 1
-                and "https://signed.local/mosque-proofs/u-fr/thumbs/2026-12-02.jpg" == fr_list[0].get("today_thumb_url")
+                and fr_list[0].get("today_thumb_url") is None
                 and fr_list[0].get("today_attendance_id") == "att-fr2"
+                and fr_list[0].get("snap_view_count") == 2
+                and fr_list[0].get("snap_views_left") == 0
+                and fr_list[0].get("today_snap_viewed") is True
+                and fr_list[0].get("can_view_snap") is False
                 and "today_photo_url" not in fr_list[0]
                 and fr_list[0].get("sadaqah_status") == "pending"
                 and dj.get("incoming_request_count") == 1
                 and len(lb) == 2
                 and lb[0].get("streak", 0) >= lb[1].get("streak", 0),
-                f"-> {dash_r.status_code} lb={[x.get('name') for x in lb]} reqs={dj.get('incoming_request_count')}",
+                f"-> {dash_r.status_code} lb={[x.get('name') for x in lb]} fr={fr_list[0] if fr_list else None} reqs={dj.get('incoming_request_count')}",
             )
             lite_r = sc2.get("/api/dashboard?lite=1")
             lite_j = lite_r.get_json() or {}
             check("dashboard lite=1 skips friend queries for fast attendance load", lite_r.status_code == 200 and lite_j.get("friends") == [] and lite_j.get("today_status") == "completed", f"-> {lite_r.status_code}")
 
-            # Non-friend user also sees everyone's Sadaqah payments on their device
+            # Non-friend user also sees everyone's Sadaqah payments AND missed Fajr / payment pending status on their device
             sadaqah_store["profiles"].append({"id": "u-other", "name": "Bilal", "email": "b@example.com", "friend_code": "BIL789", "timezone": "UTC", "avatar_url": None, "created_at": "2026-12-02T04:00:00+00:00"})
             with sc2.session_transaction() as sess:
                 sess["user"] = {"id": "u-other", "email": "b@example.com", "name": "Bilal", "friend_code": "BIL789", "timezone": "UTC", "access_token": "x", "refresh_token": "y"}
             other_sad = sc2.get("/api/sadaqah")
-            other_feed = (other_sad.get_json() or {}).get("feed") or []
-            check("everyone sees Sadaqah payments on their device", other_sad.status_code == 200 and len(other_feed) >= 2, f"-> {len(other_feed)}")
+            other_json = other_sad.get_json() or {}
+            other_feed = other_json.get("feed") or []
+            other_statuses = {x["name"]: x for x in (other_json.get("friends_status") or [])}
+            check(
+                "everyone sees Sadaqah payments and missed/pending payment status on their device",
+                other_sad.status_code == 200
+                and len(other_feed) >= 2
+                and "Zaid" in other_statuses
+                and other_statuses["Zaid"].get("sadaqah_status") == "pending"
+                and other_statuses["Zaid"].get("total_sadaqah_paid_inr") == 20
+                and "Tariq" in other_statuses
+                and other_statuses["Tariq"].get("total_sadaqah_paid_inr") == 30
+                and other_statuses["Tariq"].get("sadaqah_status") == "pending",
+                f"-> feed={len(other_feed)} statuses={other_statuses}",
+            )
 
             # Streak sort puts higher active streak first and 0/lost streak last (even if longest_streak is higher)
             entries = [
@@ -790,11 +839,11 @@ with appmod.app.test_request_context("/api/attendance/submit"), \
         f"-> {code_missing} {resp_missing.get_json()}",
     )
 
-# ---- 13. Snap window (02:00 to 08:00) enforcement ---------------------------
+# ---- 13. Snap window (02:00 to 09:00) enforcement ---------------------------
 check(
-    "default Fajr window parses 02:00 start and 08:00 deadline",
+    "default Fajr window parses 02:00 start and 09:00 deadline",
     appmod._parse_hhmm(None, 2, 0) == ("02:00", 2, 0)
-    and appmod._parse_hhmm(None, 8, 0) == ("08:00", 8, 0)
+    and appmod._parse_hhmm(None, 9, 0) == ("09:00", 9, 0)
     and appmod.start_dt("UTC").hour == appmod.START_HOUR,
 )
 
@@ -802,7 +851,7 @@ with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
      patch.object(appmod, "SUPABASE_ANON_KEY", "anon-key"), \
      patch.object(appmod, "SUPABASE_SERVICE_ROLE_KEY", "srv-key"), \
      patch.object(appmod, "start_dt", return_value=datetime(2026, 12, 3, 2, 0, tzinfo=timezone.utc)), \
-     patch.object(appmod, "deadline_dt", return_value=datetime(2026, 12, 3, 8, 0, tzinfo=timezone.utc)), \
+     patch.object(appmod, "deadline_dt", return_value=datetime(2026, 12, 3, 9, 0, tzinfo=timezone.utc)), \
      patch.object(appmod, "datetime", wraps=datetime) as win_dt:
     with appmod.app.test_client() as sc_win:
         with sc_win.session_transaction() as sess:
@@ -812,9 +861,9 @@ with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
         early_r = sc_win.post("/api/attendance/submit", data={"photo": (io.BytesIO(buf.getvalue()), "snap.jpg")}, content_type="multipart/form-data")
         check("snap submission rejected before 02:00 AM start time", early_r.status_code == 400 and "opens at" in (early_r.get_json() or {}).get("error", "").lower(), f"-> {early_r.status_code} {early_r.get_json()}")
 
-        win_dt.now.return_value = datetime(2026, 12, 3, 8, 5, tzinfo=timezone.utc)
+        win_dt.now.return_value = datetime(2026, 12, 3, 9, 5, tzinfo=timezone.utc)
         late_r = sc_win.post("/api/attendance/submit", data={"photo": (io.BytesIO(buf.getvalue()), "snap.jpg")}, content_type="multipart/form-data")
-        check("snap submission rejected at/after 08:00 AM deadline", late_r.status_code == 400 and "insha'allah" in (late_r.get_json() or {}).get("error", "").lower(), f"-> {late_r.status_code} {late_r.get_json()}")
+        check("snap submission rejected at/after 09:00 AM deadline", late_r.status_code == 400 and "insha'allah" in (late_r.get_json() or {}).get("error", "").lower(), f"-> {late_r.status_code} {late_r.get_json()}")
 
 # ---- 14. Signup email_redirect_to and /auth/confirm -------------------------
 conf_page = c.get("/auth/confirm")

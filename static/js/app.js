@@ -13,15 +13,22 @@ async function api(path, options = {}) {
   let data = null;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const controller = !opts.signal && typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(function () { controller.abort(); }, opts.timeoutMs || 15000) : null;
     try {
-      res = await fetch(path, opts);
+      res = await fetch(path, controller ? Object.assign({}, opts, { signal: controller.signal }) : opts);
     } catch (err) {
+      if (timer) clearTimeout(timer);
+      if (err && err.name === 'AbortError') {
+        throw new Error('Request timed out. Please try again.');
+      }
       if (attempt + 1 < maxAttempts) {
         await new Promise((r) => setTimeout(r, 250));
         continue;
       }
       throw new Error('No internet connection. Please check your network.');
     }
+    if (timer) clearTimeout(timer);
     data = null;
     try { data = await res.json(); } catch (e) { /* no body */ }
     if (!res.ok && attempt + 1 < maxAttempts && (res.status === 502 || res.status === 503 || res.status === 504)) {
@@ -176,14 +183,113 @@ function formatLocalDateTime(isoStr, tz) {
 
 function sadaqahBadgeHtml(status, pendingCount, paidInr) {
   if (status === 'pending') {
-    const label = pendingCount > 1 ? 'Pending Sadaqah (' + pendingCount + ')' : 'Pending Sadaqah';
+    const label = pendingCount > 1 ? 'Not Paid · Pending (' + pendingCount + ')' : 'Not Paid · Payment Pending';
     return '<span class="pill pill-missed pill-xs">' + escapeHtml(label) + '</span>';
   }
   if (status === 'done') {
-    const label = paidInr ? 'Sadaqah Done ✓ (₹' + paidInr + ')' : 'Sadaqah Done ✓';
+    const label = paidInr ? 'Paid ₹' + paidInr + ' · Done ✓' : 'Paid · Done ✓';
     return '<span class="pill pill-completed pill-xs">' + escapeHtml(label) + '</span>';
   }
   return '';
+}
+
+const FS_VIEWED_SNAPS_KEY = 'fs-viewed-snaps-v2';
+const MAX_FRIEND_SNAP_VIEWS = 2;
+function getViewedSnapsMap() {
+  try {
+    const raw = localStorage.getItem(FS_VIEWED_SNAPS_KEY);
+    const obj = raw ? JSON.parse(raw) : {};
+    return obj && typeof obj === 'object' ? obj : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function getSnapViewCountLocally(attendanceId) {
+  if (!attendanceId) return 0;
+  return Number(getViewedSnapsMap()[attendanceId] || 0);
+}
+
+function setSnapViewCountLocally(attendanceId, count) {
+  if (!attendanceId) return;
+  try {
+    const map = getViewedSnapsMap();
+    map[attendanceId] = count;
+    const keys = Object.keys(map);
+    if (keys.length > 100) {
+      keys.slice(0, keys.length - 100).forEach(function (k) { delete map[k]; });
+    }
+    localStorage.setItem(FS_VIEWED_SNAPS_KEY, JSON.stringify(map));
+  } catch (e) {}
+
+  document.querySelectorAll('[data-snap-id="' + CSS.escape(attendanceId) + '"]').forEach(function (btn) {
+    if (count >= MAX_FRIEND_SNAP_VIEWS) {
+      const badge = document.createElement('span');
+      badge.className = 'pill pill-viewed pill-xs';
+      badge.textContent = 'Viewed (2/2) ✓';
+      btn.replaceWith(badge);
+    } else {
+      const left = MAX_FRIEND_SNAP_VIEWS - count;
+      btn.textContent = '👁 View Snap (' + left + ' left)';
+    }
+  });
+}
+
+function setSnapModalState(statusText, isError) {
+  const statusEl = document.getElementById('snapModalStatus');
+  if (!statusEl) return;
+  if (statusText) {
+    statusEl.textContent = statusText;
+    statusEl.classList.toggle('is-error', Boolean(isError));
+    statusEl.hidden = false;
+  } else {
+    statusEl.hidden = true;
+    statusEl.classList.remove('is-error');
+    statusEl.textContent = '';
+  }
+}
+
+let _activeSnapToken = 0;
+
+function showSnapImage(photoUrl, onErrorMessage, previewUrl) {
+  const modal = document.getElementById('snapModal');
+  const img = document.getElementById('snapModalImg');
+  if (!img || !photoUrl) return;
+  const token = ++_activeSnapToken;
+  const fastSrc = previewUrl && previewUrl !== photoUrl ? previewUrl : photoUrl;
+  img.onload = function () {
+    if (_activeSnapToken !== token) return;
+    img.hidden = false;
+    setSnapModalState('', false);
+  };
+  img.onerror = function () {
+    if (_activeSnapToken !== token) return;
+    if (fastSrc !== photoUrl) {
+      img.onerror = function () {
+        if (_activeSnapToken !== token) return;
+        img.hidden = true;
+        img.removeAttribute('src');
+        setSnapModalState(onErrorMessage || 'Could not load this Fajr snap image. Please try again.', true);
+      };
+      img.src = photoUrl;
+      return;
+    }
+    img.hidden = true;
+    img.removeAttribute('src');
+    setSnapModalState(onErrorMessage || 'Could not load this Fajr snap image. Please try again.', true);
+  };
+  img.hidden = true;
+  img.src = fastSrc;
+  if (fastSrc !== photoUrl) {
+    const hiRes = new Image();
+    hiRes.onload = function () {
+      if (_activeSnapToken !== token || !modal || modal.hidden) return;
+      img.hidden = false;
+      setSnapModalState('', false);
+      img.src = photoUrl;
+    };
+    hiRes.src = photoUrl;
+  }
 }
 
 function openSnapModal(name, photoUrl, submittedAt, tz) {
@@ -194,8 +300,15 @@ function openSnapModal(name, photoUrl, submittedAt, tz) {
   if (!modal || !photoUrl) return;
   title.textContent = (name || 'Friend') + " — Fajr Snap";
   timeEl.textContent = submittedAt ? 'Submitted: ' + formatLocalDateTime(submittedAt, tz) : 'Submitted today';
-  img.src = photoUrl;
+  if (img) {
+    img.onload = null;
+    img.onerror = null;
+    img.hidden = true;
+    img.removeAttribute('src');
+  }
+  setSnapModalState('Loading photo…', false);
   modal.hidden = false;
+  showSnapImage(photoUrl, 'Could not load this photo. Please try again.');
 }
 
 async function openAttendanceSnap(attendanceId, name, thumbUrl, submittedAt, tz) {
@@ -204,42 +317,93 @@ async function openAttendanceSnap(attendanceId, name, thumbUrl, submittedAt, tz)
   const timeEl = document.getElementById('snapModalTime');
   const img = document.getElementById('snapModalImg');
   if (!modal) return;
+  const submittedPrefix = submittedAt ? 'Submitted: ' + formatLocalDateTime(submittedAt, tz) : '';
   title.textContent = (name || 'Friend') + " — Fajr Snap";
-  timeEl.textContent = (submittedAt ? 'Submitted: ' + formatLocalDateTime(submittedAt, tz) + ' · ' : '') + 'Loading full photo…';
-  if (thumbUrl) {
-    img.src = thumbUrl;
-  } else {
-    img.removeAttribute('src');
+  timeEl.textContent = (submittedPrefix ? submittedPrefix + ' · ' : '') + 'Loading snap…';
+  if (img) {
+    img.onload = null;
+    img.onerror = null;
+    if (thumbUrl) {
+      img.hidden = true;
+      setSnapModalState('Loading snap…', false);
+      showSnapImage(thumbUrl);
+    } else {
+      img.hidden = true;
+      img.removeAttribute('src');
+      setSnapModalState('Loading snap…', false);
+    }
   }
   modal.hidden = false;
   try {
     const res = await api('/api/attendance/photo/' + encodeURIComponent(attendanceId));
     if (res.expired) {
-      img.removeAttribute('src');
-      timeEl.textContent = res.message || 'This photo expired after 30 days. The attendance record is preserved.';
+      if (img) { img.onload = null; img.onerror = null; img.hidden = true; img.removeAttribute('src'); }
+      const msg = res.message || 'This photo expired after 30 days. The attendance record is preserved.';
+      timeEl.textContent = submittedPrefix || 'Expired snap';
+      setSnapModalState(msg, false);
+      return;
+    }
+    if (res.already_viewed) {
+      if (img) { img.onload = null; img.onerror = null; img.hidden = true; img.removeAttribute('src'); }
+      setSnapViewCountLocally(attendanceId, res.max_views || MAX_FRIEND_SNAP_VIEWS);
+      const msg = res.message || 'Already viewed 2 times — this Fajr snap is no longer available.';
+      timeEl.textContent = submittedPrefix || 'Snap unavailable';
+      setSnapModalState(msg, false);
       return;
     }
     if (res.photo_url) {
-      img.src = res.photo_url;
-      timeEl.textContent = submittedAt ? 'Submitted: ' + formatLocalDateTime(submittedAt, tz) : 'Original photo';
+      if (res.limited_view) {
+        const cnt = Number(res.view_count || 1);
+        const maxV = Number(res.max_views || MAX_FRIEND_SNAP_VIEWS);
+        const left = Number(res.views_left != null ? res.views_left : Math.max(0, maxV - cnt));
+        setSnapViewCountLocally(attendanceId, cnt);
+        const viewNote = left > 0
+          ? 'View ' + cnt + ' of ' + maxV + ' (' + left + ' view left)'
+          : 'Final view (' + cnt + ' of ' + maxV + ') — closes permanently';
+        timeEl.textContent = (submittedPrefix ? submittedPrefix + ' · ' : '') + viewNote;
+      } else {
+        timeEl.textContent = submittedPrefix || 'Original photo';
+      }
+      setSnapModalState('Loading photo…', false);
+      showSnapImage(
+        res.photo_url,
+        'Could not load this Fajr snap photo. Please close and try again.',
+        res.thumb_url || thumbUrl || ''
+      );
+      return;
     }
+    if (img) { img.onload = null; img.onerror = null; img.hidden = true; img.removeAttribute('src'); }
+    timeEl.textContent = submittedPrefix || 'Snap unavailable';
+    setSnapModalState((res && res.error) || 'Could not load this Fajr snap photo right now.', true);
   } catch (err) {
-    if (err.message !== 'redirect') toast(err.message, 'error');
+    if (img) { img.onload = null; img.onerror = null; img.hidden = true; img.removeAttribute('src'); }
+    const errMsg = (err && err.message) || 'Could not load this Fajr snap right now.';
+    timeEl.textContent = submittedPrefix || 'Snap unavailable';
+    setSnapModalState(errMsg, true);
+    if (errMsg !== 'redirect') toast(errMsg, 'error');
   }
 }
 
 function snapThumbButtonHtml(entry) {
+  if (entry.is_self) return '';
   if (entry.today_photo_expired) {
     return '<span class="sub">Photo expired</span>';
   }
-  if (!entry.today_thumb_url || !entry.today_attendance_id) return '';
+  if (!entry.today_attendance_id) return '';
+  const serverCnt = entry.today_snap_viewed ? MAX_FRIEND_SNAP_VIEWS : Number(entry.snap_view_count || 0);
+  const count = Math.max(serverCnt, getSnapViewCountLocally(entry.today_attendance_id));
+  if (count >= MAX_FRIEND_SNAP_VIEWS) {
+    return '<span class="pill pill-viewed pill-xs">Viewed (2/2) ✓</span>';
+  }
+  const left = MAX_FRIEND_SNAP_VIEWS - count;
+  const label = count > 0 ? '👁 View Snap (' + left + ' left)' : '👁 View Snap (2x)';
   return (
-    '<button type="button" class="snap-thumb-btn" title="Open full Fajr snap"' +
+    '<button type="button" class="btn-snap-view" title="View friend Fajr snap (up to 2 times)"' +
     ' data-snap-id="' + escapeHtml(entry.today_attendance_id) + '"' +
-    ' data-snap-thumb="' + escapeHtml(entry.today_thumb_url) + '"' +
+    ' data-snap-thumb=""' +
     ' data-snap-name="' + escapeHtml(entry.name || 'Friend') + '"' +
     ' data-snap-time="' + escapeHtml(entry.today_submitted_at || '') + '">' +
-    '<img class="snap-thumb" src="' + escapeHtml(entry.today_thumb_url) + '" alt="' + escapeHtml(entry.name || 'Friend') + ' snap" loading="lazy">' +
+    label +
     '</button>'
   );
 }
@@ -305,13 +469,25 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   }
 
-  // snap modal close
+  // snap modal close (clears one-time snap image immediately)
   const snapModal = document.getElementById('snapModal');
   const snapClose = document.getElementById('snapModalClose');
+  const snapImg = document.getElementById('snapModalImg');
+  function closeSnapModal() {
+    _activeSnapToken += 1;
+    if (snapModal) snapModal.hidden = true;
+    if (snapImg) {
+      snapImg.onload = null;
+      snapImg.onerror = null;
+      snapImg.hidden = true;
+      snapImg.removeAttribute('src');
+    }
+    setSnapModalState('', false);
+  }
   if (snapModal && snapClose) {
-    snapClose.addEventListener('click', function () { snapModal.hidden = true; });
+    snapClose.addEventListener('click', closeSnapModal);
     snapModal.addEventListener('click', function (e) {
-      if (e.target === snapModal) snapModal.hidden = true;
+      if (e.target === snapModal) closeSnapModal();
     });
   }
 

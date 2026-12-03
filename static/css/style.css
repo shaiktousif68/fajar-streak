@@ -395,6 +395,7 @@ h3 { font-size: 1.05rem; }
   position: fixed;
   left: 50%;
   bottom: calc(var(--nav-h) + 18px);
+  z-index: 1400;
   transform: translateX(-50%) translateY(20px);
   background: rgba(10, 30, 22, 0.97);
   border: 1px solid var(--gold-dim);
@@ -721,6 +722,21 @@ h3 { font-size: 1.05rem; }
   border: 1px solid var(--gold-dim);
   background: #000;
 }
+.snap-modal-img[hidden] { display: none; }
+.snap-modal-status {
+  padding: 28px 16px;
+  text-align: center;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--card-border);
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+.snap-modal-status[hidden] { display: none; }
+.snap-modal-status.is-error {
+  color: var(--red);
+  border-color: rgba(255, 122, 107, 0.45);
+}
 .streak-lost { color: var(--red); font-weight: 700; font-size: 0.82rem; }
 .snap-thumb-btn {
   padding: 0;
@@ -734,6 +750,26 @@ h3 { font-size: 1.05rem; }
   height: 42px;
 }
 .snap-thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
+.btn-snap-view {
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--gold-dim);
+  background: var(--amber-soft);
+  color: var(--gold-soft);
+  cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.btn-snap-view:hover { border-color: var(--gold); background: rgba(212, 175, 55, 0.24); }
+.pill-viewed {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--muted);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  white-space: nowrap;
+}
 .history-thumb-btn {
   display: flex;
   align-items: center;

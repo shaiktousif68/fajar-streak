@@ -59,19 +59,19 @@ document.addEventListener('DOMContentLoaded', async function () {
     } else if (data.today_status === 'missed') {
       pill.className = 'pill pill-missed';
       pill.textContent = 'Missed';
-      todayText.textContent = "Today's deadline (" + (data.deadline || '08:00') + ") is over — snap cannot be sent. From tomorrow, insha'Allah, don't miss!";
+      todayText.textContent = "Today's deadline (" + (data.deadline || '09:00') + ") is over — snap cannot be sent. From tomorrow, insha'Allah, don't miss!";
       action.textContent = 'View Fajr Attendance';
       action.href = '/attendance';
     } else if (data.window_open === false) {
       pill.className = 'pill pill-pending';
       pill.textContent = 'Opens ' + (data.start_time || '02:00');
-      todayText.textContent = 'Fajr snap window is ' + (data.start_time || '02:00') + ' – ' + (data.deadline || '08:00') + ' local time. Opens at ' + (data.start_time || '02:00') + '.';
+      todayText.textContent = 'Fajr snap window is ' + (data.start_time || '02:00') + ' – ' + (data.deadline || '09:00') + ' local time. Opens at ' + (data.start_time || '02:00') + '.';
       action.textContent = 'Go to Fajr Attendance';
       action.href = '/attendance';
     } else {
       pill.className = 'pill pill-pending';
       pill.textContent = 'Pending';
-      todayText.textContent = 'Have you prayed Fajr today? Snap your mosque photo between ' + (data.start_time || '02:00') + ' and ' + (data.deadline || '08:00') + ' local time.';
+      todayText.textContent = 'Have you prayed Fajr today? Snap your mosque photo between ' + (data.start_time || '02:00') + ' and ' + (data.deadline || '09:00') + ' local time.';
       action.textContent = 'Open Camera & Snap';
       action.href = '/attendance';
     }
@@ -240,14 +240,14 @@ function friendRowHtml(f) {
 function streakHtml(n, longest, todayStatus) {
   if (n > 0) return '<span class="flame">🔥</span> ' + n + ' days';
   if (todayStatus === 'missed' || (longest && longest > 0)) {
-    return '<span class="streak-lost">0 days · Lost</span>';
+    return '<span class="streak-lost">0 days · Streak Broken</span>';
   }
   return '0 days';
 }
 
 function statusLabel(status, streak, longest) {
   if (status === 'completed') return 'Done today ✓';
-  if (status === 'missed') return 'Missed today · Streak lost';
-  if (streak === 0 && longest > 0) return 'Streak lost (best ' + longest + ')';
+  if (status === 'missed') return 'Missed Fajr · Streak Broken';
+  if (streak === 0 && longest > 0) return 'Streak Broken (best ' + longest + ')';
   return 'Not yet today';
 }

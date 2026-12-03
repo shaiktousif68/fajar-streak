@@ -9,7 +9,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icons/favicon.ico" type="image/x-icon">
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="/static/css/style.css">
+  <link rel="stylesheet" href="/static/css/style.css?v=24">
   {% block head %}{% endblock %}
 </head>
 <body>
@@ -75,13 +75,14 @@
       </div>
       <button type="button" class="btn btn-ghost btn-sm" id="snapModalClose">Close</button>
     </div>
-    <img id="snapModalImg" class="snap-modal-img" alt="Friend Fajr snap">
+    <div id="snapModalStatus" class="snap-modal-status" hidden>Loading snap…</div>
+    <img id="snapModalImg" class="snap-modal-img" alt="Friend Fajr snap" hidden>
   </div>
 </div>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<script src="/static/js/app.js"></script>
+<script src="/static/js/app.js?v=24"></script>
 {% block scripts %}{% endblock %}
 <script>
   if ('serviceWorker' in navigator) {
