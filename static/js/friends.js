@@ -73,7 +73,6 @@ document.addEventListener('DOMContentLoaded', async function () {
         snapBtn +
         '<span class="friend-streak">' + streakHtml(f.streak, f.longest_streak, f.today_status) + '</span>' +
         '<span class="status-dot ' + f.today_status + '" title="' + statusLabel(f.today_status) + '"></span>' +
-        '<button type="button" class="btn btn-danger btn-xs" data-remove="' + escapeHtml(f.id) + '" title="Remove friend">Remove</button>' +
         '</div>'
       );
     }).join('');
@@ -126,16 +125,6 @@ document.addEventListener('DOMContentLoaded', async function () {
     if (snapBtn) {
       openSnapModal(snapBtn.dataset.snapName, snapBtn.dataset.snapUrl, snapBtn.dataset.snapTime, '');
       return;
-    }
-    const btn = e.target.closest('[data-remove]');
-    if (!btn) return;
-    if (!window.confirm('Remove this friend?')) return;
-    try {
-      await api('/api/friend/remove', { method: 'POST', body: { friend_id: btn.dataset.remove } });
-      toast('Friend removed.', 'success');
-      loadAll();
-    } catch (err) {
-      if (err.message !== 'redirect') toast(err.message, 'error');
     }
   });
 

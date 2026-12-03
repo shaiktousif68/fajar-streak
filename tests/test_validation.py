@@ -942,6 +942,125 @@ with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
             f"-> {rem_ok.status_code} remaining={fr_store['friendships']}",
         )
 
+        # Accept friend request inserts both directions and removes request
+        fr_store["friend_requests"].append({
+            "id": "req-acc-1",
+            "sender_id": "u-2",
+            "receiver_id": "u-1",
+            "sender_name": "Bilal",
+            "receiver_name": "Tariq",
+        })
+        acc_ok = sc_fr.post("/api/friend/request/req-acc-1/accept")
+        check(
+            "POST /api/friend/request/<id>/accept inserts both friendship rows and deletes request",
+            acc_ok.status_code == 200
+            and not any(r.get("id") == "req-acc-1" for r in fr_store["friend_requests"])
+            and any(f["user_id"] == "u-1" and f["friend_id"] == "u-2" for f in fr_store["friendships"])
+            and any(f["user_id"] == "u-2" and f["friend_id"] == "u-1" for f in fr_store["friendships"]),
+            f"-> {acc_ok.status_code} friendships={fr_store['friendships']} reqs={fr_store['friend_requests']}",
+        )
+
+# ---- 16. Service-role pinning, DB trigger dedup, timezone & schema checks ----
+import base64
+import json as _json
+
+def _make_jwt(role):
+    hdr = base64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').decode().rstrip("=")
+    pld = base64.urlsafe_b64encode(_json.dumps({"role": role}).encode()).decode().rstrip("=")
+    return f"{hdr}.{pld}.sig"
+
+_srv_jwt = _make_jwt("service_role")
+_usr_jwt = _make_jwt("authenticated")
+_anon_jwt = _make_jwt("anon")
+
+check("_jwt_role identifies service_role vs anon", appmod._jwt_role(_srv_jwt) == "service_role" and appmod._jwt_role(_anon_jwt) == "anon")
+
+real_admin = appmod.create_client("https://example.supabase.co", _srv_jwt, appmod._client_options())
+appmod._pin_service_role_client(real_admin, _srv_jwt)
+# Simulate GoTrue saving a logged-in user's session in memory after login
+real_admin.auth._in_memory_session = SimpleNamespace(access_token=_usr_jwt, refresh_token="r", expires_at=9999999999)
+real_admin._postgrest = None
+real_admin._storage = None
+pg_auth = real_admin.postgrest.session.headers.get("Authorization")
+st_auth = real_admin.storage._client.headers.get("Authorization")
+check(
+    "pinned service-role client ignores GoTrue user session on postgrest & storage",
+    pg_auth == f"Bearer {_srv_jwt}" and st_auth == f"Bearer {_srv_jwt}",
+    f"-> pg={pg_auth[:24]} st={st_auth[:24]}",
+)
+
+# Trigger already created profile -> no duplicate insert; timezone saved + login & dashboard succeed
+trig_store = {"profiles": [], "attendances": [], "friendships": [], "friend_requests": [], "sadaqah_proofs": []}
+trig_admin = FakeAdmin(trig_store)
+trig_insert_attempts = 0
+_orig_table = trig_admin.table
+
+def _trig_sign_up(payload):
+    opts = payload.get("options") or {}
+    meta = opts.get("data") or {}
+    # Simulate Postgres after-insert trigger creating the profile immediately
+    trig_store["profiles"].append({
+        "id": "uid-trig-1",
+        "name": meta.get("name") or "Friend",
+        "email": payload["email"],
+        "friend_code": "TRG789",
+        "timezone": meta.get("timezone") or "UTC",
+        "avatar_url": None,
+        "created_at": "2026-12-03T07:00:00+00:00",
+    })
+    return SimpleNamespace(
+        user=SimpleNamespace(id="uid-trig-1", email=payload["email"], identities=[{"id": "1"}], user_metadata=meta),
+        session=None,
+    )
+
+def _trig_sign_in(creds):
+    p = next((x for x in trig_store["profiles"] if x["email"] == creds["email"]), None)
+    return SimpleNamespace(
+        user=SimpleNamespace(id=p["id"], email=p["email"], user_metadata={"name": p["name"], "timezone": p["timezone"]}),
+        session=SimpleNamespace(access_token="tok-trig", refresh_token="ref-trig"),
+    )
+
+trig_admin.auth.sign_up = _trig_sign_up
+trig_admin.auth.sign_in_with_password = _trig_sign_in
+
+with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
+     patch.object(appmod, "SUPABASE_ANON_KEY", _anon_jwt), \
+     patch.object(appmod, "SUPABASE_SERVICE_ROLE_KEY", _srv_jwt), \
+     patch.object(appmod, "get_admin", return_value=trig_admin), \
+     patch.object(appmod, "get_user_client", return_value=trig_admin):
+    with appmod.app.test_client() as sc_tr:
+        tr_su = sc_tr.post("/api/auth/signup", json={
+            "name": "Zainab",
+            "email": "zainab@example.com",
+            "password": "password123",
+            "timezone": "Asia/Kolkata",
+        })
+        check(
+            "signup with active DB trigger returns 201 and avoids duplicate profiles",
+            tr_su.status_code == 201 and len(trig_store["profiles"]) == 1 and trig_store["profiles"][0]["timezone"] == "Asia/Kolkata" and len(trig_store["profiles"][0]["friend_code"]) == 6,
+            f"-> {tr_su.status_code} profiles={trig_store['profiles']}",
+        )
+        tr_li = sc_tr.post("/api/auth/login", json={"email": "zainab@example.com", "password": "password123"})
+        tr_dash = sc_tr.get("/api/dashboard")
+        djson = tr_dash.get_json() or {}
+        check(
+            "login and profile retrieval after signup work cleanly",
+            tr_li.status_code == 200 and tr_dash.status_code == 200 and djson.get("friend_code") == "TRG789" and djson.get("timezone") == "Asia/Kolkata" and djson.get("name") == "Zainab",
+            f"-> login={tr_li.status_code} dash={tr_dash.status_code} name={djson.get('name')} code={djson.get('friend_code')} tz={djson.get('timezone')}",
+        )
+
+# Verify schema.sql defines SECURITY DEFINER trigger without insecure WITH CHECK (true)
+with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "schema.sql"), encoding="utf-8") as sf:
+    schema_sql = sf.read().lower()
+check(
+    "schema.sql includes handle_new_user trigger and keeps strict RLS",
+    "create or replace function public.handle_new_user()" in schema_sql
+    and "after insert on auth.users" in schema_sql
+    and "security definer" in schema_sql
+    and "with check (auth.uid() = id)" in schema_sql
+    and "with check (true)" not in schema_sql,
+)
+
 print()
 if failures:
     print(f"{len(failures)} FAILURES:", failures)

@@ -12,8 +12,10 @@ Set these environment variables (see .env.example):
   FAJR_DEADLINE               daily submission deadline, e.g. 09:00 (user's local time)
 """
 
+import base64
 import hmac
 import io
+import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
@@ -232,6 +234,9 @@ def _reset_cached_user_clients():
     user_clients = g.pop("_supabase_user_clients", None) or {}
     for client in user_clients.values():
         _close_supabase_client(client)
+    auth_clients = g.pop("_supabase_auth_clients", None) or []
+    for client in auth_clients:
+        _close_supabase_client(client)
 
 
 @app.teardown_appcontext
@@ -239,6 +244,34 @@ def _teardown_supabase_clients(_exc=None):
     if not has_request_context():
         return
     _reset_cached_user_clients()
+
+
+def _jwt_role(token):
+    """Best-effort inspect JWT `role` claim without exposing the key."""
+    if not token or token.count(".") != 2:
+        return None
+    try:
+        payload_b64 = token.split(".")[1]
+        payload_b64 += "=" * (-len(payload_b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("ascii")).decode("utf-8"))
+        return payload.get("role")
+    except Exception:
+        return None
+
+
+def _pin_service_role_client(client, service_key):
+    """Prevent GoTrue auth state events from replacing service_role headers with a user JWT."""
+    if getattr(client, "_service_role_pinned", False):
+        return client
+    client._get_token_header = lambda k=service_key: {"Authorization": f"Bearer {k}"}
+    client._listen_to_auth_events = lambda *args, **kwargs: None
+    emitters = getattr(getattr(client, "auth", None), "_state_change_emitters", None)
+    if isinstance(emitters, dict):
+        emitters.clear()
+    client._postgrest = None
+    client._storage = None
+    client._service_role_pinned = True
+    return client
 
 
 _admin_lock = threading.Lock()
@@ -250,15 +283,39 @@ def get_admin():
     missing = _missing_supabase_config()
     if missing:
         raise RuntimeError(f"Supabase is not configured (missing: {', '.join(missing)})")
+    role = _jwt_role(SUPABASE_SERVICE_ROLE_KEY)
+    if role and role != "service_role":
+        logger.error("SUPABASE_SERVICE_ROLE_KEY has JWT role=%r instead of 'service_role'", role)
     key = (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
     with _admin_lock:
         client = _admin_clients.get(key)
         if client is None:
             client = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, _client_options())
+            _pin_service_role_client(client, SUPABASE_SERVICE_ROLE_KEY)
             if len(_admin_clients) > 4:
                 _admin_clients.clear()
             _admin_clients[key] = client
         return client
+
+
+_REAL_GET_ADMIN = get_admin
+
+
+def get_auth_client():
+    """Isolated Supabase Auth client (anon key) so user logins/signups never mutate `get_admin()`."""
+    if get_admin is not _REAL_GET_ADMIN:
+        return get_admin()
+    missing = _missing_supabase_config(require_anon=True)
+    if missing:
+        raise RuntimeError(f"Supabase is not configured (missing: {', '.join(missing)})")
+    client = create_client(SUPABASE_URL, SUPABASE_ANON_KEY, _client_options())
+    if has_request_context():
+        clients = getattr(g, "_supabase_auth_clients", None)
+        if clients is None:
+            clients = []
+            g._supabase_auth_clients = clients
+        clients.append(client)
+    return client
 
 
 def get_user_client(access_token):
@@ -327,7 +384,7 @@ def refresh_access_token():
             session.modified = True
             return True
         try:
-            res = get_admin().auth.refresh_session(refresh_token)
+            res = get_auth_client().auth.refresh_session(refresh_token)
             sess = res.session
             if len(_rotated_sessions) > 256:
                 _rotated_sessions.clear()
@@ -445,7 +502,18 @@ def get_profile_by_auth_id(uid):
         return None
 
 
-def ensure_profile(uid, name, email):
+def _valid_timezone_name(tz_name):
+    raw = (tz_name or "").strip()
+    if not raw:
+        return "UTC"
+    try:
+        ZoneInfo(raw)
+        return raw
+    except Exception:
+        return "UTC"
+
+
+def ensure_profile(uid, name, email, tz="UTC", auth_session=None):
     """Return existing profile for `uid` or create one (syncing auth.users -> profiles)."""
     existing = get_profile_by_auth_id(uid)
     if existing:
@@ -453,6 +521,8 @@ def ensure_profile(uid, name, email):
 
     clean_name = (name or "").strip()[:60] or "Friend"
     clean_email = (email or "").strip().lower()
+    clean_tz = _valid_timezone_name(tz)
+    access_token = getattr(auth_session, "access_token", None) if auth_session is not None else None
     for _ in range(3):
         friend_code = generate_friend_code()
         row = {
@@ -460,7 +530,7 @@ def ensure_profile(uid, name, email):
             "name": clean_name,
             "email": clean_email,
             "friend_code": friend_code,
-            "timezone": "UTC",
+            "timezone": clean_tz,
         }
         try:
             get_admin().table("profiles").insert(row).execute()
@@ -471,6 +541,14 @@ def ensure_profile(uid, name, email):
                 return existing
             if getattr(e, "code", None) == "23505" and "friend_code" in str(e).lower():
                 continue
+            if access_token and _is_schema_or_perm_error(e):
+                try:
+                    get_user_client(access_token).table("profiles").insert(row).execute()
+                    return row
+                except Exception:
+                    existing = get_profile_by_auth_id(uid)
+                    if existing:
+                        return existing
             raise
     raise RuntimeError("Could not allocate a unique friend code.")
 
@@ -1147,6 +1225,7 @@ def api_signup():
     name = (data.get("name") or "").strip()
     email = (data.get("email") or "").strip().lower()
     password = data.get("password") or ""
+    tz = _valid_timezone_name(data.get("timezone"))
 
     if not (1 <= len(name) <= 60):
         return jsonify(error="Please enter your name (maximum 60 characters)."), 400
@@ -1162,11 +1241,11 @@ def api_signup():
 
     try:
         confirm_url = url_for("auth_confirm_page", _external=True)
-        res = get_admin().auth.sign_up({
+        res = get_auth_client().auth.sign_up({
             "email": email,
             "password": password,
             "options": {
-                "data": {"name": name},
+                "data": {"name": name, "timezone": tz},
                 "email_redirect_to": confirm_url,
             },
         })
@@ -1206,9 +1285,11 @@ def api_signup():
         return jsonify(error="An account with this email already exists."), 400
 
     uid = auth_user.id
+    auth_session = getattr(res, "session", None)
     try:
-        profile = ensure_profile(uid, name, email)
+        profile = ensure_profile(uid, name, email, tz=tz, auth_session=auth_session)
         friend_code = profile["friend_code"]
+        profile_tz = profile.get("timezone") or tz
     except Exception as e:
         logger.error(
             "Profile insert failed for %s (type=%s): %s\n%s",
@@ -1218,14 +1299,18 @@ def api_signup():
             get_admin().auth.admin.delete_user(uid)
         except Exception as del_err:
             logger.warning("Failed to roll back auth user %s: %s", uid, _safe_err_msg(del_err))
+        role = _jwt_role(SUPABASE_SERVICE_ROLE_KEY)
+        if _is_schema_or_perm_error(e) and role and role != "service_role":
+            return jsonify(
+                error=f"Server Supabase misconfiguration: SUPABASE_SERVICE_ROLE_KEY has role '{role}' instead of 'service_role'."
+            ), 500
         return jsonify(error="Could not create your profile. Please check that schema.sql has been applied and try again."), 500
 
-    auth_session = getattr(res, "session", None)
     if auth_session is None:
         # Email confirmation is enabled -> user must verify before first login.
         return jsonify(message="Account created! Please check your email to confirm, then log in."), 201
 
-    setup_session(auth_user, auth_session, name, friend_code)
+    setup_session(auth_user, auth_session, name, friend_code, profile_tz)
     return jsonify(ok=True, redirect="/dashboard")
 
 
@@ -1241,7 +1326,7 @@ def api_login():
         return jsonify(error="Server authentication is not configured yet. Please check your .env / Supabase settings."), 503
 
     try:
-        res = get_admin().auth.sign_in_with_password({"email": email, "password": password})
+        res = get_auth_client().auth.sign_in_with_password({"email": email, "password": password})
     except (RuntimeError, SupabaseException) as e:
         logger.error("Supabase client configuration error during login: %s", _safe_err_msg(e))
         return jsonify(error=friendly_auth_error(e, "Server Supabase configuration error.")), 503
@@ -1258,8 +1343,11 @@ def api_login():
         return jsonify(error="Invalid email or password."), 401
 
     fallback_name = (auth_user.user_metadata or {}).get("name") or "friend"
+    fallback_tz = (auth_user.user_metadata or {}).get("timezone") or "UTC"
     try:
-        profile = ensure_profile(auth_user.id, fallback_name, auth_user.email or email)
+        profile = ensure_profile(
+            auth_user.id, fallback_name, auth_user.email or email, tz=fallback_tz, auth_session=auth_session
+        )
     except Exception as e:
         logger.warning("Profile sync on login failed for %s: %s", auth_user.id, _safe_err_msg(e))
         return jsonify(error="Your profile could not be loaded. Check that schema.sql has been applied."), 500
@@ -1290,7 +1378,7 @@ def api_auth_confirm():
         return jsonify(error="Server authentication is not configured yet. Please check your .env / Supabase settings."), 503
 
     try:
-        client = get_admin()
+        client = get_auth_client()
         if token_hash:
             auth_res = client.auth.verify_otp({"token_hash": token_hash, "type": otp_type})
         elif code:
@@ -1317,8 +1405,15 @@ def api_auth_confirm():
 
     if auth_user:
         fallback_name = (getattr(auth_user, "user_metadata", None) or {}).get("name") or "Friend"
+        fallback_tz = (getattr(auth_user, "user_metadata", None) or {}).get("timezone") or "UTC"
         try:
-            profile = ensure_profile(auth_user.id, fallback_name, getattr(auth_user, "email", None) or "")
+            profile = ensure_profile(
+                auth_user.id,
+                fallback_name,
+                getattr(auth_user, "email", None) or "",
+                tz=fallback_tz,
+                auth_session=auth_session,
+            )
         except Exception as e:
             logger.warning("Profile sync on email confirm failed for %s: %s", auth_user.id, _safe_err_msg(e))
             return jsonify(ok=True, message="Email confirmed! You can now log in.")
@@ -1360,7 +1455,7 @@ def api_forgot_password():
 
     try:
         redirect_to = url_for("reset_password_page", _external=True)
-        get_admin().auth.reset_password_email(email, {"redirect_to": redirect_to})
+        get_auth_client().auth.reset_password_email(email, {"redirect_to": redirect_to})
     except (RuntimeError, SupabaseException) as e:
         logger.error("Supabase configuration error during forgot-password: %s", _safe_err_msg(e))
         return jsonify(error=friendly_auth_error(e, "Server Supabase configuration error.")), 503
@@ -1397,13 +1492,13 @@ def api_reset_password():
         return jsonify(error="Server authentication is not configured yet. Please check your .env / Supabase settings."), 503
 
     try:
-        client = get_admin()
+        client = get_auth_client()
         if token_hash:
             auth_res = client.auth.verify_otp({"token_hash": token_hash, "type": "recovery"})
             if getattr(auth_res, "session", None):
                 client.auth.update_user({"password": password})
             elif getattr(auth_res, "user", None):
-                client.auth.admin.update_user_by_id(auth_res.user.id, {"password": password})
+                get_admin().auth.admin.update_user_by_id(auth_res.user.id, {"password": password})
             else:
                 return jsonify(error="This reset link has expired or is invalid. Please request a new one."), 400
         elif code:
@@ -1417,7 +1512,7 @@ def api_reset_password():
             auth_user = getattr(user_res, "user", None)
             if not auth_user:
                 return jsonify(error="This reset link has expired or is invalid. Please request a new one."), 400
-            client.auth.admin.update_user_by_id(auth_user.id, {"password": password})
+            get_admin().auth.admin.update_user_by_id(auth_user.id, {"password": password})
     except (RuntimeError, SupabaseException) as e:
         logger.error("Supabase configuration error during reset-password: %s", _safe_err_msg(e))
         return jsonify(error=friendly_auth_error(e, "Server Supabase configuration error.")), 503
@@ -2294,18 +2389,23 @@ def api_accept_friend_request(request_id):
         return jsonify(error="Request not found."), 404
 
     admin = get_admin()
+    sender_id = req["sender_id"]
     try:
-        try:
-            admin.table("friendships").insert([
-                {"user_id": uid, "friend_id": req["sender_id"]},
-                {"user_id": req["sender_id"], "friend_id": uid},
-            ]).execute()
-        except Exception as ins_err:
-            if getattr(ins_err, "code", None) != "23505" and "23505" not in str(ins_err):
-                raise
+        for u_a, u_b in ((uid, sender_id), (sender_id, uid)):
+            try:
+                admin.table("friendships").insert({"user_id": u_a, "friend_id": u_b}).execute()
+            except Exception as ins_err:
+                if getattr(ins_err, "code", None) != "23505" and "23505" not in str(ins_err):
+                    raise
         admin.table("friend_requests").delete().eq("id", request_id).execute()
     except Exception as e:
-        logger.warning("accept request failed: %s", _safe_err_msg(e))
+        logger.warning("accept request failed for %s: %s", request_id, _safe_err_msg(e))
+        if _is_expired_error(e):
+            role = _jwt_role(SUPABASE_SERVICE_ROLE_KEY)
+            if role and role != "service_role":
+                return jsonify(
+                    error=f"Server Supabase misconfiguration: SUPABASE_SERVICE_ROLE_KEY has role '{role}' instead of 'service_role'."
+                ), 500
         return jsonify(error="Could not accept the request. Please try again."), 500
 
     return jsonify(ok=True)

@@ -115,7 +115,66 @@ as $$
 $$;
 
 -- ----------------------------------------------------------------------------
--- 5b) SCHEMA & TABLE GRANTS (required for Supabase PostgREST roles)
+-- 5b) AUTOMATIC PROFILE CREATION TRIGGER ON auth.users
+--     Creates a matching public.profiles row automatically inside Postgres
+--     whenever a new Auth user is registered (works whether email confirmation
+--     is enabled or disabled), while keeping profiles RLS strict.
+-- ----------------------------------------------------------------------------
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_alphabet constant text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  v_code     text;
+  v_name     text;
+  v_email    text;
+  v_tz       text;
+  i          int;
+  attempt    int;
+begin
+  v_name := left(coalesce(nullif(trim(new.raw_user_meta_data->>'name'), ''), 'Friend'), 60);
+  v_email := lower(trim(coalesce(new.email, '')));
+  v_tz := coalesce(nullif(trim(new.raw_user_meta_data->>'timezone'), ''), 'UTC');
+
+  for attempt in 1..20 loop
+    v_code := '';
+    for i in 1..6 loop
+      v_code := v_code || substr(v_alphabet, floor(random() * length(v_alphabet))::int + 1, 1);
+    end loop;
+
+    begin
+      insert into public.profiles (id, name, email, friend_code, timezone)
+      values (new.id, v_name, v_email, v_code, v_tz)
+      on conflict (id) do nothing;
+      return new;
+    exception
+      when unique_violation then
+        if exists (select 1 from public.profiles where id = new.id) then
+          return new;
+        end if;
+        if exists (select 1 from public.profiles where email = v_email) then
+          return new;
+        end if;
+        -- Otherwise friend_code collided; loop and try a new 6-char code.
+    end;
+  end loop;
+
+  raise exception 'Could not generate a unique friend_code for user %', new.id;
+end;
+$$;
+
+revoke all on function public.handle_new_user() from public;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- ----------------------------------------------------------------------------
+-- 5c) SCHEMA & TABLE GRANTS (required for Supabase PostgREST roles)
 -- ----------------------------------------------------------------------------
 grant usage on schema public to anon, authenticated, service_role;
 

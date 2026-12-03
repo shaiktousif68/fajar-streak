@@ -149,6 +149,10 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!name) return showError('Please enter your name.');
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return showError('Please enter a valid email address.');
     if (password.length < 8) return showError('Password must be at least 8 characters.');
-    submitForm(signupForm, signupBtn, '/api/auth/signup', { name: name, email: email, password: password }, 'Create Account');
+    let tz = 'UTC';
+    try {
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    } catch (err) {}
+    submitForm(signupForm, signupBtn, '/api/auth/signup', { name: name, email: email, password: password, timezone: tz }, 'Create Account');
   });
 });
