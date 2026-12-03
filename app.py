@@ -1008,6 +1008,11 @@ def reset_password_page():
     return render_template("reset_password.html")
 
 
+@app.route("/auth/confirm")
+def auth_confirm_page():
+    return render_template("auth_confirm.html")
+
+
 @app.route("/dashboard")
 @login_required
 def dashboard_page():
@@ -1067,10 +1072,14 @@ def api_signup():
         return jsonify(error="Server authentication is not configured yet. Please check your .env / Supabase settings."), 503
 
     try:
+        confirm_url = url_for("auth_confirm_page", _external=True)
         res = get_admin().auth.sign_up({
             "email": email,
             "password": password,
-            "options": {"data": {"name": name}},
+            "options": {
+                "data": {"name": name},
+                "email_redirect_to": confirm_url,
+            },
         })
     except (RuntimeError, SupabaseException) as e:
         logger.error(
@@ -1173,6 +1182,68 @@ def api_login():
         profile.get("timezone") or "UTC",
     )
     return jsonify(ok=True, redirect="/dashboard")
+
+
+@app.post("/api/auth/confirm")
+def api_auth_confirm():
+    data = request.get_json(silent=True) or {}
+    access_token = (data.get("access_token") or "").strip()
+    refresh_token = (data.get("refresh_token") or "").strip()
+    token_hash = (data.get("token_hash") or "").strip()
+    otp_type = (data.get("type") or "signup").strip() or "signup"
+    code = (data.get("code") or "").strip()
+
+    if not (access_token or token_hash or code):
+        return jsonify(error="Invalid or missing confirmation token."), 400
+
+    missing = _missing_supabase_config(require_anon=True)
+    if missing:
+        return jsonify(error="Server authentication is not configured yet. Please check your .env / Supabase settings."), 503
+
+    try:
+        client = get_admin()
+        if token_hash:
+            auth_res = client.auth.verify_otp({"token_hash": token_hash, "type": otp_type})
+        elif code:
+            auth_res = client.auth.exchange_code_for_session({"auth_code": code})
+        elif refresh_token:
+            auth_res = client.auth.set_session(access_token, refresh_token)
+        else:
+            auth_res = client.auth.get_user(access_token)
+    except (RuntimeError, SupabaseException) as e:
+        logger.error("Supabase configuration error during email confirmation: %s", _safe_err_msg(e))
+        return jsonify(error=friendly_auth_error(e, "Server Supabase configuration error.")), 503
+    except Exception as e:
+        logger.warning(
+            "Email confirmation failed (type=%s status=%s): %s",
+            type(e).__name__, _err_status(e), _safe_err_msg(e),
+        )
+        status_code = 503 if isinstance(e, AuthRetryableError) else 400
+        return jsonify(error=friendly_auth_error(e, "This confirmation link has expired or is invalid. Please log in or sign up again.")), status_code
+
+    auth_user = getattr(auth_res, "user", None)
+    auth_session = getattr(auth_res, "session", None)
+    if not auth_user and auth_session is not None:
+        auth_user = getattr(auth_session, "user", None)
+
+    if auth_user:
+        fallback_name = (getattr(auth_user, "user_metadata", None) or {}).get("name") or "Friend"
+        try:
+            profile = ensure_profile(auth_user.id, fallback_name, getattr(auth_user, "email", None) or "")
+        except Exception as e:
+            logger.warning("Profile sync on email confirm failed for %s: %s", auth_user.id, _safe_err_msg(e))
+            return jsonify(ok=True, message="Email confirmed! You can now log in.")
+        if auth_session and getattr(auth_session, "access_token", None):
+            setup_session(
+                auth_user,
+                auth_session,
+                profile.get("name") or fallback_name,
+                profile.get("friend_code"),
+                profile.get("timezone") or "UTC",
+            )
+            return jsonify(ok=True, redirect="/dashboard")
+
+    return jsonify(ok=True, message="Email confirmed! You can now log in.")
 
 
 @app.post("/api/auth/logout")
@@ -1861,9 +1932,15 @@ def api_send_friend_request():
 
     try:
         res = db_call(lambda c: c.rpc("get_profile_by_friend_code", {"code": code}).execute())
-        matches = res.data or []
+        matches = _data(res, []) or []
     except Exception as e:
-        logger.warning("friend code lookup failed: %s", e)
+        logger.warning("friend code lookup failed: %s", _safe_err_msg(e))
+        if _is_expired_error(e):
+            return jsonify(error="Your session has expired. Please log in again."), 401
+        if _is_transient_network_error(e):
+            return jsonify(error="Could not reach the server. Please try again in a moment."), 503
+        if _is_schema_or_perm_error(e):
+            return jsonify(error="Database function or permissions are missing. Please run the latest schema.sql in Supabase SQL Editor."), 500
         return jsonify(error="Could not look up this friend code. Please try again."), 500
 
     if not matches:
@@ -1880,13 +1957,15 @@ def api_send_friend_request():
     if already:
         return jsonify(error="You are already friends."), 400
 
-    pending = db_call(
+    pending_out = _first(db_call(
         lambda c: c.table("friend_requests").select("id")
-        .or_(f"and(sender_id.eq.{uid},receiver_id.eq.{tid}),"
-             f"and(sender_id.eq.{tid},receiver_id.eq.{uid})")
-        .limit(1).execute()
-    ).data
-    if pending:
+        .eq("sender_id", uid).eq("receiver_id", tid).limit(1).execute()
+    ))
+    pending_in = None if pending_out else _first(db_call(
+        lambda c: c.table("friend_requests").select("id")
+        .eq("sender_id", tid).eq("receiver_id", uid).limit(1).execute()
+    ))
+    if pending_out or pending_in:
         return jsonify(error="A friend request is already pending."), 400
 
     my_name = current_user().get("name") or "Friend"
@@ -1900,7 +1979,13 @@ def api_send_friend_request():
             }).execute()
         )
     except Exception as e:
-        logger.warning("friend request insert failed: %s", e)
+        logger.warning("friend request insert failed: %s", _safe_err_msg(e))
+        if _is_expired_error(e):
+            return jsonify(error="Your session has expired. Please log in again."), 401
+        if _is_transient_network_error(e):
+            return jsonify(error="Could not reach the server. Please try again in a moment."), 503
+        if _is_schema_or_perm_error(e):
+            return jsonify(error="Database permissions for friend requests are missing. Please run the latest schema.sql in Supabase SQL Editor."), 500
         return jsonify(error="Could not send the request. Please try again."), 500
 
     return jsonify(ok=True, message=f"Friend request sent to {target['name']}!")
@@ -1965,10 +2050,8 @@ def api_remove_friend():
         return jsonify(error="This person is not in your friend list."), 404
 
     admin = get_admin()
-    admin.table("friendships").delete().or_(
-        f"and(user_id.eq.{uid},friend_id.eq.{friend_id}),"
-        f"and(user_id.eq.{friend_id},friend_id.eq.{uid})"
-    ).execute()
+    admin.table("friendships").delete().eq("user_id", uid).eq("friend_id", friend_id).execute()
+    admin.table("friendships").delete().eq("user_id", friend_id).eq("friend_id", uid).execute()
     return jsonify(ok=True)
 
 

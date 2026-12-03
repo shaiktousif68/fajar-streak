@@ -237,6 +237,7 @@ class FakeQuery:
         self._is_filters = {}
         self._insert_row = None
         self._update_vals = None
+        self._delete = False
         self._maybe_single = False
         self._order_col = None
         self._order_desc = False
@@ -251,6 +252,7 @@ class FakeQuery:
     def maybe_single(self): self._maybe_single = True; return self
     def insert(self, row): self._insert_row = row; return self
     def update(self, vals): self._update_vals = vals; return self
+    def delete(self): self._delete = True; return self
     def execute(self):
         rows = self.store.setdefault(self.table_name, [])
         if self._insert_row is not None:
@@ -266,6 +268,11 @@ class FakeQuery:
             and all(str(r.get(k) or "") < str(v) for k, v in self._lt_filters.items())
             and all((r.get(k) is None if v == "null" else r.get(k) == v) for k, v in self._is_filters.items())
         ]
+        if self._delete:
+            for r in matched:
+                if r in rows:
+                    rows.remove(r)
+            return SimpleNamespace(data=matched)
         if self._update_vals is not None:
             for r in matched:
                 r.update(self._update_vals)
@@ -318,6 +325,16 @@ class FakeAdmin:
             ),
         )
     def table(self, name): return FakeQuery(self.store, name)
+    def rpc(self, fn_name, params):
+        if fn_name == "get_profile_by_friend_code":
+            code = str((params or {}).get("code") or "").upper()
+            matches = [
+                {"id": p["id"], "name": p["name"]}
+                for p in self.store.get("profiles", [])
+                if str(p.get("friend_code") or "").upper() == code
+            ][:1]
+            return SimpleNamespace(execute=lambda: SimpleNamespace(data=matches))
+        return SimpleNamespace(execute=lambda: SimpleNamespace(data=[]))
     def _sign_up(self, creds):
         user = SimpleNamespace(id="uid-123", email=creds["email"], user_metadata=creds.get("options", {}).get("data", {}), identities=[{"id": "1"}])
         sess = SimpleNamespace(access_token="tok-a", refresh_token="tok-r")
@@ -798,6 +815,83 @@ with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
         win_dt.now.return_value = datetime(2026, 12, 3, 8, 5, tzinfo=timezone.utc)
         late_r = sc_win.post("/api/attendance/submit", data={"photo": (io.BytesIO(buf.getvalue()), "snap.jpg")}, content_type="multipart/form-data")
         check("snap submission rejected at/after 08:00 AM deadline", late_r.status_code == 400 and "insha'allah" in (late_r.get_json() or {}).get("error", "").lower(), f"-> {late_r.status_code} {late_r.get_json()}")
+
+# ---- 14. Signup email_redirect_to and /auth/confirm -------------------------
+conf_page = c.get("/auth/confirm")
+check("/auth/confirm page renders cleanly", conf_page.status_code == 200 and "/api/auth/confirm" in conf_page.get_data(as_text=True))
+
+captured_signup = {}
+conf_admin = FakeAdmin({"profiles": []})
+def _capture_signup(creds):
+    captured_signup.update(creds)
+    user = SimpleNamespace(id="uid-conf", email=creds["email"], user_metadata=creds.get("options", {}).get("data", {}), identities=[{"id": "1"}])
+    return SimpleNamespace(user=user, session=None)
+conf_admin.auth.sign_up = _capture_signup
+conf_admin.auth.verify_otp = lambda params: SimpleNamespace(
+    user=SimpleNamespace(id="uid-conf", email="newuser@example.com", user_metadata={"name": "Amina"}),
+    session=SimpleNamespace(access_token="conf-tok", refresh_token="conf-ref"),
+)
+with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
+     patch.object(appmod, "SUPABASE_ANON_KEY", "anon-key"), \
+     patch.object(appmod, "SUPABASE_SERVICE_ROLE_KEY", "srv-key"), \
+     patch.object(appmod, "get_admin", return_value=conf_admin):
+    with appmod.app.test_client() as sc_conf:
+        su_r = sc_conf.post(
+            "/api/auth/signup",
+            json={"name": "Amina", "email": "newuser@example.com", "password": "password123"},
+            headers={"Host": "fajr-streak.vercel.app", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "fajr-streak.vercel.app"},
+        )
+        redirect_url = (captured_signup.get("options") or {}).get("email_redirect_to")
+        check(
+            "signup passes external HTTPS email_redirect_to to /auth/confirm",
+            su_r.status_code == 201 and redirect_url == "https://fajr-streak.vercel.app/auth/confirm",
+            f"-> {su_r.status_code} redirect={redirect_url}",
+        )
+        cf_r = sc_conf.post("/api/auth/confirm", json={"token_hash": "th-signup", "type": "signup"})
+        check(
+            "/api/auth/confirm verifies token_hash and logs user into /dashboard",
+            cf_r.status_code == 200 and (cf_r.get_json() or {}).get("redirect") == "/dashboard",
+            f"-> {cf_r.status_code} {cf_r.get_json()}",
+        )
+
+# ---- 15. Friend request send / duplicate / remove ---------------------------
+fr_store = {
+    "profiles": [
+        {"id": "u-1", "name": "Tariq", "email": "t@example.com", "friend_code": "TRQ111", "timezone": "UTC"},
+        {"id": "u-2", "name": "Bilal", "email": "b@example.com", "friend_code": "BIL222", "timezone": "UTC"},
+        {"id": "u-3", "name": "Omar", "email": "o@example.com", "friend_code": "OMR333", "timezone": "UTC"},
+    ],
+    "friendships": [
+        {"user_id": "u-1", "friend_id": "u-3"},
+        {"user_id": "u-3", "friend_id": "u-1"},
+    ],
+    "friend_requests": [],
+}
+fr_admin = FakeAdmin(fr_store)
+with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
+     patch.object(appmod, "SUPABASE_ANON_KEY", "anon-key"), \
+     patch.object(appmod, "SUPABASE_SERVICE_ROLE_KEY", "srv-key"), \
+     patch.object(appmod, "get_admin", return_value=fr_admin), \
+     patch.object(appmod, "get_user_client", return_value=fr_admin):
+    with appmod.app.test_client() as sc_fr:
+        with sc_fr.session_transaction() as sess:
+            sess["user"] = {"id": "u-1", "email": "t@example.com", "name": "Tariq", "friend_code": "TRQ111", "timezone": "UTC", "access_token": "x", "refresh_token": "y"}
+
+        send_ok = sc_fr.post("/api/friend/request", json={"friend_code": "BIL222"})
+        check(
+            "POST /api/friend/request sends request cleanly without .or_()",
+            send_ok.status_code == 200 and len(fr_store["friend_requests"]) == 1,
+            f"-> {send_ok.status_code} {send_ok.get_json()}",
+        )
+        send_dup = sc_fr.post("/api/friend/request", json={"friend_code": "BIL222"})
+        check("duplicate friend request returns 400", send_dup.status_code == 400, f"-> {send_dup.status_code} {send_dup.get_json()}")
+
+        rem_ok = sc_fr.post("/api/friend/remove", json={"friend_id": "u-3"})
+        check(
+            "POST /api/friend/remove deletes both directions without .or_()",
+            rem_ok.status_code == 200 and len(fr_store["friendships"]) == 0,
+            f"-> {rem_ok.status_code} remaining={fr_store['friendships']}",
+        )
 
 print()
 if failures:

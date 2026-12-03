@@ -30,6 +30,51 @@ document.addEventListener('DOMContentLoaded', function () {
     infoBox.hidden = true;
   }
 
+  // Handle Supabase email-confirmation redirects arriving directly at /login
+  (async function handleAuthCallback() {
+    const hashParams = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
+    const queryParams = new URLSearchParams(window.location.search || '');
+    const accessToken = hashParams.get('access_token') || '';
+    const refreshToken = hashParams.get('refresh_token') || '';
+    const tokenHash = queryParams.get('token_hash') || '';
+    const code = queryParams.get('code') || '';
+    const otpType = queryParams.get('type') || hashParams.get('type') || '';
+    const urlErr = hashParams.get('error_description') || queryParams.get('error_description') || hashParams.get('error') || queryParams.get('error');
+
+    if (otpType === 'recovery' && (accessToken || tokenHash || code)) {
+      window.location.replace('/reset-password' + (window.location.search || '') + (window.location.hash || ''));
+      return;
+    }
+    if (window.location.hash) {
+      try { window.history.replaceState(null, '', window.location.pathname + window.location.search); } catch (e) {}
+    }
+    if (urlErr) {
+      showError(urlErr);
+      return;
+    }
+    if (queryParams.get('confirmed') === '1' && !accessToken && !tokenHash && !code) {
+      showInfo('Email confirmed! You can now log in.');
+      return;
+    }
+    if (accessToken || tokenHash || code) {
+      showInfo('Confirming your email…');
+      try {
+        const res = await api('/api/auth/confirm', {
+          method: 'POST',
+          body: { access_token: accessToken, refresh_token: refreshToken, token_hash: tokenHash, type: otpType || 'signup', code: code }
+        });
+        if (res.redirect) {
+          clearCachedApi();
+          window.location.href = res.redirect;
+          return;
+        }
+        showInfo(res.message || 'Email confirmed! You can now log in.');
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+  })();
+
   function switchTab(name) {
     const isForgot = name === 'forgot';
     if (authTabs) authTabs.hidden = isForgot;
