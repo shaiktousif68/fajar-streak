@@ -8,7 +8,7 @@ Set these environment variables (see .env.example):
   SUPABASE_ANON_KEY           Supabase Dashboard > Settings > API Keys (anon/public)
   SUPABASE_SERVICE_ROLE_KEY   Supabase Dashboard > Settings > API Keys
   SECRET_KEY                  long random string for Flask sessions
-  FAJR_DEADLINE               daily submission deadline, e.g. 10:00 (user's local time)
+  FAJR_DEADLINE               daily submission deadline, e.g. 12:00 (user's local time)
 """
 
 import hmac
@@ -94,11 +94,16 @@ SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY", "")
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
 
 # Daily submission deadline, format "HH:MM" in the user's local timezone.
-FAJR_DEADLINE = os.environ.get("FAJR_DEADLINE", "10:00")
+FAJR_DEADLINE = (os.environ.get("FAJR_DEADLINE") or "12:00").strip() or "12:00"
 try:
-    DEADLINE_HOUR, DEADLINE_MINUTE = (int(x) for x in FAJR_DEADLINE.split(":")[:2])
+    _dl_parts = FAJR_DEADLINE.split(":")
+    DEADLINE_HOUR = int(_dl_parts[0])
+    DEADLINE_MINUTE = int(_dl_parts[1]) if len(_dl_parts) > 1 else 0
+    if len(_dl_parts) == 1:
+        FAJR_DEADLINE = f"{DEADLINE_HOUR:02d}:00"
 except ValueError:
-    DEADLINE_HOUR, DEADLINE_MINUTE = 10, 0
+    FAJR_DEADLINE = "12:00"
+    DEADLINE_HOUR, DEADLINE_MINUTE = 12, 0
 
 # Friend code alphabet: no 0/O/1/I to avoid confusion.
 FRIEND_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
