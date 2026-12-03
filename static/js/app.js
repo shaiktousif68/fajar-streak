@@ -7,14 +7,29 @@ async function api(path, options = {}) {
     opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
     opts.body = JSON.stringify(opts.body);
   }
+  const method = (opts.method || 'GET').toUpperCase();
+  const maxAttempts = method === 'GET' ? 2 : 1;
   let res;
-  try {
-    res = await fetch(path, opts);
-  } catch (err) {
-    throw new Error('No internet connection. Please check your network.');
-  }
   let data = null;
-  try { data = await res.json(); } catch (e) { /* no body */ }
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      res = await fetch(path, opts);
+    } catch (err) {
+      if (attempt + 1 < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      throw new Error('No internet connection. Please check your network.');
+    }
+    data = null;
+    try { data = await res.json(); } catch (e) { /* no body */ }
+    if (!res.ok && attempt + 1 < maxAttempts && (res.status === 502 || res.status === 503 || res.status === 504)) {
+      await new Promise((r) => setTimeout(r, 250));
+      continue;
+    }
+    break;
+  }
 
   if (!res.ok) {
     if (res.status === 401 && !window.location.pathname.startsWith('/login')) {
@@ -25,6 +40,15 @@ async function api(path, options = {}) {
     throw new Error((data && (data.error || data.message)) || 'Something went wrong. Please try again.');
   }
   return data;
+}
+
+function syncTimezoneHint(serverTz) {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz && serverTz === tz) {
+      sessionStorage.setItem('fs-tz', tz);
+    }
+  } catch (e) { /* ignore */ }
 }
 
 const FS_CACHE_PREFIX = 'fs-cache-v1:';
@@ -291,15 +315,17 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   }
 
-  // sync browser timezone once per browser session on authenticated pages
+  // sync browser timezone once per session without racing primary page data fetches
   if (avatarEl) {
-    try {
-      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      if (tz && sessionStorage.getItem('fs-tz') !== tz) {
-        api('/api/profile/timezone', { method: 'POST', body: { timezone: tz } })
-          .then(function () { sessionStorage.setItem('fs-tz', tz); })
-          .catch(function () {});
-      }
-    } catch (e) { /* ignore */ }
+    setTimeout(function () {
+      try {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (tz && sessionStorage.getItem('fs-tz') !== tz) {
+          api('/api/profile/timezone', { method: 'POST', body: { timezone: tz } })
+            .then(function () { sessionStorage.setItem('fs-tz', tz); })
+            .catch(function () {});
+        }
+      } catch (e) { /* ignore */ }
+    }, 900);
   }
 });

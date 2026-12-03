@@ -27,8 +27,9 @@ from functools import wraps
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from flask import (Flask, jsonify, redirect, render_template, request,
-                   send_from_directory, session, url_for)
+from flask import (Flask, g, has_request_context, jsonify, redirect,
+                   render_template, request, send_from_directory, session,
+                   url_for)
 try:
     from supabase_auth.errors import AuthApiError, AuthError, AuthRetryableError
 except ImportError:  # Older supabase (<2.18.1) bundled gotrue instead of supabase_auth
@@ -166,13 +167,84 @@ def _is_schema_or_perm_error(e):
     return code in ("42501", "PGRST205", "PGRST202") or "permission denied" in msg or "schema cache" in msg
 
 
+def _is_missing_column_error(e):
+    code = str(getattr(e, "code", "") or "")
+    msg = str(e).lower()
+    return (
+        code in ("42703", "PGRST204")
+        or ("column" in msg and "does not exist" in msg)
+        or ("could not find" in msg and "column" in msg)
+    )
+
+
+def _is_transient_network_error(e):
+    if isinstance(e, (TimeoutError, ConnectionError, OSError, AuthRetryableError)):
+        return True
+    tname = type(e).__name__.lower()
+    msg = str(e).lower()
+    if any(k in tname for k in ("timeout", "connect", "remoteprotocol", "readerror", "writeerror", "transport")):
+        return True
+    return any(
+        k in msg
+        for k in (
+            "timed out",
+            "timeout",
+            "connecterror",
+            "remoteprotocolerror",
+            "server disconnected",
+            "connection reset",
+            "broken pipe",
+            "readerror",
+            "eof occurred",
+            "temporary failure in name resolution",
+        )
+    )
+
+
+def _close_supabase_client(client):
+    for attr in ("postgrest", "auth", "storage"):
+        sub = getattr(client, attr, None)
+        sess = getattr(sub, "session", None) or getattr(sub, "_client", None)
+        close_fn = getattr(sess, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
+
+
+def _reset_cached_user_clients():
+    if not has_request_context():
+        return
+    user_clients = g.pop("_supabase_user_clients", None) or {}
+    for client in user_clients.values():
+        _close_supabase_client(client)
+
+
+@app.teardown_appcontext
+def _teardown_supabase_clients(_exc=None):
+    if not has_request_context():
+        return
+    admin = g.pop("_supabase_admin", None)
+    if admin is not None:
+        _close_supabase_client(admin)
+    _reset_cached_user_clients()
+
+
 def get_admin():
     """Service-role client (bypasses RLS). Used ONLY for auth, storage signing
     and privileged bookkeeping. Never exposed to the browser."""
     missing = _missing_supabase_config()
     if missing:
         raise RuntimeError(f"Supabase is not configured (missing: {', '.join(missing)})")
-    return create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, _client_options())
+    if has_request_context():
+        cached = getattr(g, "_supabase_admin", None)
+        if cached is not None:
+            return cached
+    client = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, _client_options())
+    if has_request_context():
+        g._supabase_admin = client
+    return client
 
 
 def get_user_client(access_token):
@@ -180,8 +252,17 @@ def get_user_client(access_token):
     missing = _missing_supabase_config(require_anon=True)
     if missing:
         raise RuntimeError(f"Supabase is not configured (missing: {', '.join(missing)})")
+    if has_request_context():
+        cache = getattr(g, "_supabase_user_clients", None)
+        if cache is None:
+            cache = {}
+            g._supabase_user_clients = cache
+        if access_token in cache:
+            return cache[access_token]
     client = create_client(SUPABASE_URL, SUPABASE_ANON_KEY, _client_options())
     client.postgrest.auth(access_token)
+    if has_request_context():
+        g._supabase_user_clients[access_token] = client
     return client
 
 
@@ -211,37 +292,76 @@ def _is_expired_error(e):
     return False
 
 
+_refresh_lock = threading.Lock()
+_rotated_sessions = {}
+
+
 def refresh_access_token():
-    """Refresh the stored Supabase access token. Returns True on success."""
+    """Refresh the stored Supabase access token without racing concurrent requests."""
     user = current_user()
     refresh_token = user.get("refresh_token")
     if not refresh_token:
         return False
-    try:
-        res = get_admin().auth.refresh_session(refresh_token)
-        sess = res.session
-        session["user"].update(
-            access_token=sess.access_token,
-            refresh_token=sess.refresh_token,
-        )
-        session.modified = True
-        return True
-    except Exception as e:
-        logger.warning("Token refresh failed: %s", e)
-        return False
+    now = _time.monotonic()
+    with _refresh_lock:
+        cached = _rotated_sessions.get(refresh_token)
+        if cached and cached[2] > now:
+            session["user"].update(
+                access_token=cached[0],
+                refresh_token=cached[1],
+            )
+            session.modified = True
+            return True
+        try:
+            res = get_admin().auth.refresh_session(refresh_token)
+            sess = res.session
+            if len(_rotated_sessions) > 256:
+                _rotated_sessions.clear()
+            _rotated_sessions[refresh_token] = (sess.access_token, sess.refresh_token, now + 30.0)
+            session["user"].update(
+                access_token=sess.access_token,
+                refresh_token=sess.refresh_token,
+            )
+            session.modified = True
+            return True
+        except Exception as e:
+            logger.warning("Token refresh failed: %s", _safe_err_msg(e))
+            return False
 
 
 def db_call(fn):
-    """Run `fn(client)` with the user's token. On JWT expiry/invalid-token, refresh
-    the token and retry once. `fn` receives the RLS-bound supabase client."""
-    for attempt in range(2):
+    """Run `fn(client)` with the user's token; refresh once on expiry and retry once on transient errors."""
+    refreshed = False
+    retried_net = False
+    while True:
         try:
             client = get_user_client(current_user()["access_token"])
             return fn(client)
         except Exception as e:
-            if attempt == 0 and _is_expired_error(e) and refresh_access_token():
+            if not refreshed and _is_expired_error(e) and refresh_access_token():
+                refreshed = True
+                _reset_cached_user_clients()
+                continue
+            if not retried_net and _is_transient_network_error(e):
+                retried_net = True
+                _reset_cached_user_clients()
+                _time.sleep(0.1)
                 continue
             raise
+
+
+ATTENDANCE_FULL_COLS = "id,attendance_date,photo_path,thumb_path,photo_expired_at,created_at"
+
+
+def _query_attendances(cols, build_fn):
+    """Query `attendances` and safely fall back if `thumb_path`/`photo_expired_at` are not migrated yet."""
+    try:
+        return _data(db_call(lambda c: build_fn(c, cols)), []) or []
+    except Exception as e:
+        if _is_missing_column_error(e) and ("thumb_path" in cols or "photo_expired_at" in cols):
+            fallback_cols = cols.replace(",thumb_path", "").replace(",photo_expired_at", "")
+            return _data(db_call(lambda c: build_fn(c, fallback_cols)), []) or []
+        raise
 
 # ---------------------------------------------------------------------------
 # Date / timezone helpers (a "Fajr day" is a calendar date in the user's tz)
@@ -515,7 +635,11 @@ def _validate_and_open_image(file):
 
     filename = (file.filename or "").lower()
     ext = filename.rsplit(".", 1)[-1] if "." in filename else ""
-    if ext not in ALLOWED_IMAGE_EXT:
+    mime = (getattr(file, "mimetype", None) or "").lower()
+    if ext:
+        if ext not in ALLOWED_IMAGE_EXT:
+            return False, None, "Only PNG, JPG, JPEG and WEBP images are allowed."
+    elif mime not in ("image/jpeg", "image/jpg", "image/png", "image/webp"):
         return False, None, "Only PNG, JPG, JPEG and WEBP images are allowed."
 
     try:
@@ -574,22 +698,59 @@ def process_attendance_photo(file):
         return False, None, None, None, "Could not process this image. Please try another photo."
 
 
+def _reset_cached_admin():
+    if not has_request_context():
+        return
+    admin = g.pop("_supabase_admin", None)
+    if admin is not None:
+        _close_supabase_client(admin)
+
+
+def _upload_failure_response(default_msg, bucket):
+    err_txt = str(getattr(g, "_last_upload_error", "") or "") if has_request_context() else ""
+    low = err_txt.lower()
+    if "bucket not found" in low or "does not exist" in low:
+        return jsonify(error=f"Storage bucket '{bucket}' is missing. Please run the latest schema.sql in Supabase SQL Editor."), 500
+    if "unauthorized" in low or "permission" in low or "403" in low:
+        return jsonify(error=f"Storage permission error for '{bucket}'. Check SUPABASE_SERVICE_ROLE_KEY and schema.sql."), 500
+    if err_txt and _is_transient_network_error(Exception(err_txt)):
+        return jsonify(error="Upload timed out due to network issues. Please try again."), 503
+    return jsonify(error=default_msg), 500
+
+
 def upload_bytes(bucket, path, data, mime, overwrite=True):
-    """Upload bytes to storage, optionally overwriting an existing object."""
-    admin = get_admin()
-    try:
-        admin.storage.from_(bucket).upload(path, data, {"content-type": mime})
-        return True
-    except Exception as e:
-        if not overwrite:
-            logger.warning("Storage upload failed for %s: %s", path, e)
-            return False
+    """Upload bytes to storage, retrying once on transient network errors."""
+    if has_request_context():
+        g._last_upload_error = None
+
+    for attempt in range(2):
+        admin = get_admin()
         try:
-            admin.storage.from_(bucket).update(path, data, {"content-type": mime})
+            admin.storage.from_(bucket).upload(path, data, {"content-type": mime})
             return True
-        except Exception as update_err:
-            logger.warning("Storage upload failed for %s: %s", path, update_err)
-            return False
+        except Exception as e:
+            if attempt == 0 and _is_transient_network_error(e):
+                _reset_cached_admin()
+                _time.sleep(0.12)
+                continue
+            if not overwrite:
+                if has_request_context():
+                    g._last_upload_error = _safe_err_msg(e)
+                logger.warning("Storage upload failed for %s: %s", path, _safe_err_msg(e))
+                return False
+            try:
+                admin.storage.from_(bucket).update(path, data, {"content-type": mime})
+                return True
+            except Exception as update_err:
+                if attempt == 0 and _is_transient_network_error(update_err):
+                    _reset_cached_admin()
+                    _time.sleep(0.12)
+                    continue
+                if has_request_context():
+                    g._last_upload_error = _safe_err_msg(update_err)
+                logger.warning("Storage upload failed for %s: %s", path, _safe_err_msg(update_err))
+                return False
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -601,9 +762,9 @@ def self_stats():
     uid, tz = user["id"], user.get("timezone") or "UTC"
     today = local_today(tz)
     now = datetime.now(user_zone(tz))
-    rows = db_call(
+    rows = _data(db_call(
         lambda c: c.table("attendances").select("attendance_date").eq("user_id", uid).execute()
-    ).data
+    ), []) or []
     dates = [r["attendance_date"] for r in rows]
     submitted = today.isoformat() in dates
     missed = (not submitted) and now >= deadline_dt(tz)
@@ -690,27 +851,25 @@ def _sadaqah_status_for(pending_count, total_paid_inr):
 def friends_with_streaks(limit=None, include_thumbs=True):
     """Accepted friends with streak, today's snap thumbnail, and Sadaqah status."""
     uid = current_user()["id"]
-    frows = db_call(
+    frows = _data(db_call(
         lambda c: c.table("friendships").select("friend_id,created_at").eq("user_id", uid).execute()
-    ).data
+    ), []) or []
     friend_ids = [f["friend_id"] for f in frows]
     if not friend_ids:
         return []
 
-    profs = db_call(
+    profs = _data(db_call(
         lambda c: c.table("profiles")
         .select("id,name,avatar_url,timezone,created_at")
         .in_("id", friend_ids)
         .execute()
-    ).data
+    ), []) or []
     prof_map = {p["id"]: p for p in profs}
 
-    att_rows = db_call(
-        lambda c: c.table("attendances")
-        .select("id,user_id,attendance_date,photo_path,thumb_path,photo_expired_at,created_at")
-        .in_("user_id", friend_ids)
-        .execute()
-    ).data
+    att_rows = _query_attendances(
+        "id,user_id,attendance_date,photo_path,thumb_path,photo_expired_at,created_at",
+        lambda c, cols: c.table("attendances").select(cols).in_("user_id", friend_ids).execute(),
+    )
     att_by_user = defaultdict(list)
     att_rec_by_user_date = {}
     for r in att_rows:
@@ -1113,14 +1272,15 @@ def api_dashboard():
         .execute()
     ), {}) or {}
     tz = profile.get("timezone") or user.get("timezone") or "UTC"
+    if profile.get("timezone") and profile.get("timezone") != user.get("timezone"):
+        session["user"]["timezone"] = profile["timezone"]
+        session.modified = True
 
     # Single attendances query reused for streak stats, today's snap, and Sadaqah check
-    att_rows = db_call(
-        lambda c: c.table("attendances")
-        .select("id,attendance_date,photo_path,thumb_path,photo_expired_at,created_at")
-        .eq("user_id", uid)
-        .execute()
-    ).data
+    att_rows = _query_attendances(
+        ATTENDANCE_FULL_COLS,
+        lambda c, cols: c.table("attendances").select(cols).eq("user_id", uid).execute(),
+    )
     dates = [r["attendance_date"] for r in att_rows]
     today = local_today(tz)
     now = datetime.now(user_zone(tz))
@@ -1251,15 +1411,15 @@ def api_submit_attendance():
         return jsonify(error=f"Today's deadline was {FAJR_DEADLINE} and has passed. "
                              "The Fajr day is over — be on time tomorrow, insha'Allah!"), 400
 
-    existing = db_call(
+    existing = _data(db_call(
         lambda c: c.table("attendances").select("id")
         .eq("user_id", uid).eq("attendance_date", today.isoformat()).execute()
-    ).data
+    ), []) or []
     if existing:
         return jsonify(error="You have already submitted your Fajr attendance today."), 400
 
     file = request.files.get("photo")
-    if not file or not file.filename:
+    if not file or (not file.filename and not (file.mimetype or "").startswith("image/")):
         return jsonify(error="Please capture a mosque photo first."), 400
 
     ok, image_bytes, thumb_bytes, mime, err = process_attendance_photo(file)
@@ -1270,24 +1430,30 @@ def api_submit_attendance():
     photo_path = f"{uid}/{today.isoformat()}-{tok}.jpg"
     thumb_path = f"{uid}/thumbs/{today.isoformat()}-{tok}.jpg"
     if not upload_bytes("mosque-proofs", photo_path, image_bytes, mime, overwrite=False):
-        return jsonify(error="Could not upload your photo. Please try again."), 500
+        return _upload_failure_response("Could not upload your photo. Please try again.", "mosque-proofs")
     if not upload_bytes("mosque-proofs", thumb_path, thumb_bytes, mime, overwrite=False):
         try:
             get_admin().storage.from_("mosque-proofs").remove([photo_path])
         except Exception:
             pass
-        return jsonify(error="Could not upload photo thumbnail. Please try again."), 500
+        return _upload_failure_response("Could not upload photo thumbnail. Please try again.", "mosque-proofs")
 
     server_utc_now = datetime.now(timezone.utc).isoformat()
+    insert_row = {
+        "user_id": uid,
+        "attendance_date": today.isoformat(),
+        "photo_path": photo_path,
+        "thumb_path": thumb_path,
+    }
     try:
-        ins_res = db_call(
-            lambda c: c.table("attendances").insert({
-                "user_id": uid,
-                "attendance_date": today.isoformat(),
-                "photo_path": photo_path,
-                "thumb_path": thumb_path,
-            }).execute()
-        )
+        try:
+            ins_res = db_call(lambda c: c.table("attendances").insert(insert_row).execute())
+        except Exception as col_err:
+            if _is_missing_column_error(col_err):
+                basic_row = {k: v for k, v in insert_row.items() if k != "thumb_path"}
+                ins_res = db_call(lambda c: c.table("attendances").insert(basic_row).execute())
+            else:
+                raise
     except Exception as e:
         # Roll back only this attempt's storage objects so no orphan files remain.
         try:
@@ -1296,7 +1462,13 @@ def api_submit_attendance():
             pass
         if getattr(e, "code", None) == "23505" or "23505" in str(e) or "duplicate key" in str(e).lower():
             return jsonify(error="You have already submitted your Fajr attendance today."), 400
-        logger.warning("Attendance insert failed: %s", e)
+        logger.warning("Attendance insert failed: %s", _safe_err_msg(e))
+        if _is_expired_error(e):
+            return jsonify(error="Your session has expired. Please log in again."), 401
+        if _is_transient_network_error(e):
+            return jsonify(error="Could not reach the server. Please try again in a moment."), 503
+        if _is_schema_or_perm_error(e):
+            return jsonify(error="Database table 'attendances' or permissions are missing. Please run the latest schema.sql in Supabase SQL Editor."), 500
         return jsonify(error="Could not save your attendance. Please try again."), 500
 
     inserted_row = (ins_res.data[0] if getattr(ins_res, "data", None) else {}) or {}
@@ -1322,14 +1494,15 @@ def api_attendance_history():
     user = current_user()
     uid = user["id"]
     tz = user.get("timezone") or "UTC"
-    rows = db_call(
-        lambda c: c.table("attendances")
-        .select("id,attendance_date,photo_path,thumb_path,photo_expired_at,created_at")
+    rows = _query_attendances(
+        ATTENDANCE_FULL_COLS,
+        lambda c, cols: c.table("attendances")
+        .select(cols)
         .eq("user_id", uid)
         .order("attendance_date", desc=True)
         .limit(60)
-        .execute()
-    ).data
+        .execute(),
+    )
     thumb_paths = []
     parsed_rows = []
     for r in rows:
@@ -1363,13 +1536,11 @@ def api_attendance_history():
 @login_required
 def api_attendance_photo_by_id(attendance_id):
     """Return a short-lived signed URL for the full original photo on demand (owner or accepted friend via RLS)."""
-    rec = _first(db_call(
-        lambda c: c.table("attendances")
-        .select("id,user_id,attendance_date,photo_path,photo_expired_at,created_at")
-        .eq("id", attendance_id)
-        .limit(1)
-        .execute()
-    ))
+    rows = _query_attendances(
+        "id,user_id,attendance_date,photo_path,photo_expired_at,created_at",
+        lambda c, cols: c.table("attendances").select(cols).eq("id", attendance_id).limit(1).execute(),
+    )
+    rec = rows[0] if rows else None
     if not rec:
         return jsonify(error="Attendance photo not found."), 404
 
@@ -1396,10 +1567,16 @@ def api_attendance_photo_by_id(attendance_id):
 def api_attendance_photo():
     """Signed URL for the user's most recent mosque proof photo."""
     uid = current_user()["id"]
-    rec = _first(db_call(
-        lambda c: c.table("attendances").select("photo_path,photo_expired_at")
-        .eq("user_id", uid).order("attendance_date", desc=True).limit(1).execute()
-    ))
+    rows = _query_attendances(
+        "photo_path,photo_expired_at",
+        lambda c, cols: c.table("attendances")
+        .select(cols)
+        .eq("user_id", uid)
+        .order("attendance_date", desc=True)
+        .limit(1)
+        .execute(),
+    )
+    rec = rows[0] if rows else None
     if not rec or rec.get("photo_expired_at") or not rec.get("photo_path"):
         return jsonify(photo_url=None)
     return jsonify(photo_url=signed_url("mosque-proofs", rec["photo_path"]))
@@ -1422,6 +1599,9 @@ def api_sadaqah():
             .execute()
         ), {}) or {}
         tz = profile.get("timezone") or user.get("timezone") or "UTC"
+        if profile.get("timezone") and profile.get("timezone") != user.get("timezone"):
+            session["user"]["timezone"] = profile["timezone"]
+            session.modified = True
 
         summary = user_sadaqah_summary(uid, tz, profile_created_at=profile.get("created_at"))
 
@@ -1449,6 +1629,10 @@ def api_sadaqah():
             prof_map = {p["id"]: p for p in profs}
     except Exception as e:
         logger.warning("Sadaqah load failed: %s", _safe_err_msg(e))
+        if _is_expired_error(e):
+            return jsonify(error="Your session has expired. Please log in again."), 401
+        if _is_transient_network_error(e):
+            return jsonify(error="Could not reach the server. Please try again in a moment."), 503
         if _is_schema_or_perm_error(e):
             return jsonify(error="Database tables or permissions for Sadaqah are missing. Please run the latest schema.sql in Supabase SQL Editor."), 500
         return jsonify(error="Could not load Sadaqah data. Please try again."), 500
@@ -1529,6 +1713,9 @@ def api_submit_sadaqah():
             return jsonify(error="Database permissions are missing. Please run the latest schema.sql in Supabase SQL Editor."), 500
         return jsonify(error="Could not verify your profile. Please try again."), 500
     tz = profile.get("timezone") or user.get("timezone") or "UTC"
+    if profile.get("timezone") and profile.get("timezone") != user.get("timezone"):
+        session["user"]["timezone"] = profile["timezone"]
+        session.modified = True
 
     missed_date = (request.form.get("missed_date") or "").strip()
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", missed_date):
@@ -1915,6 +2102,10 @@ def unhandled_error(e):
         # Expired/revoked session tokens should send the user back to login.
         if _is_expired_error(e):
             return jsonify(error="Your session has expired. Please log in again."), 401
+        if _is_transient_network_error(e):
+            return jsonify(error="Could not reach the server. Please try again in a moment."), 503
+        if _is_schema_or_perm_error(e):
+            return jsonify(error="Database tables or permissions are missing. Please run the latest schema.sql in Supabase SQL Editor."), 500
         return jsonify(error="Something went wrong. Please try again."), 500
     return render_template("error.html", message="Something went wrong. Please try again."), 500
 

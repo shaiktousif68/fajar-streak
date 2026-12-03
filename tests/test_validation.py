@@ -78,7 +78,10 @@ with appmod.app.test_client() as auth_c:
         html = r.get_data(as_text=True)
         check(f"authenticated page {page} renders", r.status_code == 200 and "Fajr" in html)
         if page == "/attendance":
-            check("attendance page is camera-only (no file input or dropzone)", 'type="file"' not in html and "Open Camera" in html and "Switch Camera" in html)
+            check(
+                "attendance page is camera-only and shows snap section without sadaqah banner",
+                'type="file"' not in html and "Open Camera" in html and "Switch Camera" in html and 'id="sadaqahAlert"' not in html,
+            )
 
 
 # ---- 2. Streak engine -------------------------------------------------------
@@ -680,6 +683,95 @@ with patch.dict(sys.modules, {"supabase_auth": fake_sa_mod, "supabase_auth.error
             and reloaded._scheduler_started is False,
         )
     appmod = importlib.reload(appmod)
+
+# ---- 11. Transient retries, token-rotation dedupe, and schema fallback ------
+with appmod.app.test_request_context("/api/dashboard"):
+    from flask import session as _fsess
+    _fsess["user"] = {"id": "u-net", "access_token": "tok-1", "refresh_token": "ref-1"}
+    net_attempts = []
+    def _flaky_fn(_client):
+        net_attempts.append(1)
+        if len(net_attempts) == 1:
+            raise ConnectionResetError("transient reset")
+        return SimpleNamespace(data=[{"ok": True}])
+    with patch.object(appmod, "get_user_client", return_value=SimpleNamespace()):
+        res_net = appmod.db_call(_flaky_fn)
+    check("db_call retries once on transient network errors", len(net_attempts) == 2 and res_net.data == [{"ok": True}])
+
+    # Concurrent refresh_access_token deduplication avoids consuming rotated refresh_token twice
+    appmod._rotated_sessions.clear()
+    refresh_calls = []
+    rot_admin = SimpleNamespace(
+        auth=SimpleNamespace(
+            refresh_session=lambda rt: (
+                refresh_calls.append(rt)
+                or SimpleNamespace(session=SimpleNamespace(access_token="tok-new", refresh_token="ref-new"))
+            )
+        )
+    )
+    with patch.object(appmod, "get_admin", return_value=rot_admin):
+        ok1 = appmod.refresh_access_token()
+        _fsess["user"]["refresh_token"] = "ref-1"  # simulate concurrent request holding old token
+        ok2 = appmod.refresh_access_token()
+    check("refresh_access_token deduplicates concurrent rotations", ok1 and ok2 and len(refresh_calls) == 1 and _fsess["user"]["access_token"] == "tok-new")
+
+    # Schema fallback if attendances table lacks thumb_path / photo_expired_at columns
+    seen_cols = []
+    def _schema_build(_client, cols):
+        seen_cols.append(cols)
+        if "thumb_path" in cols:
+            raise RuntimeError("Could not find the 'thumb_path' column of 'attendances' in the schema cache")
+        return SimpleNamespace(data=[{"id": "a1", "attendance_date": "2026-12-02"}])
+    with patch.object(appmod, "get_user_client", return_value=SimpleNamespace()):
+        rows_fb = appmod._query_attendances(appmod.ATTENDANCE_FULL_COLS, _schema_build)
+    check(
+        "_query_attendances falls back cleanly when thumb_path/photo_expired_at columns are missing",
+        len(seen_cols) == 2 and "thumb_path" not in seen_cols[1] and rows_fb == [{"id": "a1", "attendance_date": "2026-12-02"}],
+        f"-> seen={seen_cols}",
+    )
+
+# Expired JWT on /api/sadaqah returns 401 (triggers redirect) instead of 500 toast
+with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
+     patch.object(appmod, "SUPABASE_ANON_KEY", "anon-key"), \
+     patch.object(appmod, "SUPABASE_SERVICE_ROLE_KEY", "srv-key"), \
+     patch.object(appmod, "db_call", side_effect=RuntimeError("JWT expired (401)")):
+    with appmod.app.test_client() as sc_exp_jwt:
+        with sc_exp_jwt.session_transaction() as sess:
+            sess["user"] = {"id": "u-me", "email": "t@example.com", "name": "Tariq", "friend_code": "TRQ123", "timezone": "UTC", "access_token": "x", "refresh_token": ""}
+        sad_401 = sc_exp_jwt.get("/api/sadaqah")
+        check("/api/sadaqah returns 401 on expired JWT", sad_401.status_code == 401, f"-> {sad_401.status_code} {sad_401.get_json()}")
+
+# ---- 12. Snap upload MIME fallback, storage transient retry, bucket errors --
+from werkzeug.datastructures import FileStorage
+blob_no_name = FileStorage(stream=io.BytesIO(buf.getvalue()), filename="", content_type="image/jpeg")
+ok_blob, blob_full, blob_thumb, blob_mime, blob_err = appmod.process_attendance_photo(blob_no_name)
+check("process_attendance_photo accepts extensionless camera blob with image/jpeg MIME", ok_blob and blob_mime == "image/jpeg" and len(blob_full) > 0 and len(blob_thumb) > 0, f"-> err={blob_err}")
+
+upload_attempts = []
+def _flaky_upload(path, data, opts):
+    upload_attempts.append(path)
+    if len(upload_attempts) == 1:
+        raise ConnectionResetError("transient storage disconnect")
+    return {"path": path}
+
+flaky_storage_admin = SimpleNamespace(
+    storage=SimpleNamespace(from_=lambda b: SimpleNamespace(upload=_flaky_upload))
+)
+with patch.object(appmod, "get_admin", return_value=flaky_storage_admin):
+    check("upload_bytes retries once on transient network error", appmod.upload_bytes("mosque-proofs", "u/test.jpg", b"abc", "image/jpeg", overwrite=False) and len(upload_attempts) == 2)
+
+missing_bucket_admin = SimpleNamespace(
+    storage=SimpleNamespace(from_=lambda b: SimpleNamespace(upload=lambda *a: (_ for _ in ()).throw(RuntimeError("Bucket not found"))))
+)
+with appmod.app.test_request_context("/api/attendance/submit"), \
+     patch.object(appmod, "get_admin", return_value=missing_bucket_admin):
+    ok_missing = appmod.upload_bytes("mosque-proofs", "u/test.jpg", b"abc", "image/jpeg", overwrite=False)
+    resp_missing, code_missing = appmod._upload_failure_response("fallback", "mosque-proofs")
+    check(
+        "_upload_failure_response surfaces missing bucket clearly",
+        not ok_missing and code_missing == 500 and "mosque-proofs" in (resp_missing.get_json() or {}).get("error", ""),
+        f"-> {code_missing} {resp_missing.get_json()}",
+    )
 
 print()
 if failures:

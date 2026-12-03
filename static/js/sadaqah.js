@@ -46,6 +46,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     if (cached) applySadaqah(cached);
     try {
       const data = await api('/api/sadaqah');
+      syncTimezoneHint(data.timezone);
       setCachedApi('sadaqah', data);
       applySadaqah(data);
     } catch (err) {

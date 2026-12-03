@@ -132,6 +132,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     if (cached) applyDashboard(cached);
     try {
       const data = await api('/api/dashboard');
+      syncTimezoneHint(data.timezone);
       setCachedApi('dashboard', data);
       applyDashboard(data);
     } catch (err) {

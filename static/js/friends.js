@@ -17,18 +17,34 @@ document.addEventListener('DOMContentLoaded', async function () {
     const cr = getCachedApi('friend-requests', 25 * 60 * 1000);
     const cp = getCachedApi('profile', 25 * 60 * 1000);
     if (cf && cr) applyFriendsPayload(cf, cr, cp);
-    try {
-      const [friendsData, requestsData, profileData] = await Promise.all([
-        api('/api/friends'),
-        api('/api/friend/requests'),
-        api('/api/profile')
-      ]);
-      setCachedApi('friends', friendsData);
-      setCachedApi('friend-requests', requestsData);
-      setCachedApi('profile', profileData);
-      applyFriendsPayload(friendsData, requestsData, profileData);
-    } catch (err) {
-      if (err.message !== 'redirect') toast(err.message, 'error');
+    const results = await Promise.allSettled([
+      api('/api/friends'),
+      api('/api/friend/requests'),
+      api('/api/profile')
+    ]);
+    const friendsRes = results[0].status === 'fulfilled' ? results[0].value : null;
+    const reqsRes = results[1].status === 'fulfilled' ? results[1].value : null;
+    const profRes = results[2].status === 'fulfilled' ? results[2].value : null;
+
+    if (friendsRes) setCachedApi('friends', friendsRes);
+    if (reqsRes) setCachedApi('friend-requests', reqsRes);
+    if (profRes) {
+      syncTimezoneHint(profRes.timezone);
+      setCachedApi('profile', profRes);
+    }
+
+    if (friendsRes || reqsRes || profRes) {
+      applyFriendsPayload(
+        friendsRes || cf || { friends: [] },
+        reqsRes || cr || { incoming: [] },
+        profRes || cp || {}
+      );
+    }
+
+    const firstRejected = results.find(function (r) { return r.status === 'rejected'; });
+    if (firstRejected && (!friendsRes || !reqsRes)) {
+      const err = firstRejected.reason;
+      if (err && err.message !== 'redirect') toast(err.message, 'error');
     }
   }
 

@@ -1,5 +1,5 @@
 /* Fajr Streak - Service Worker (PWA) */
-const CACHE = "fajr-streak-v10";
+const CACHE = "fajr-streak-v13";
 const CORE_ASSETS = [
   "/static/css/style.css",
   "/static/js/app.js",

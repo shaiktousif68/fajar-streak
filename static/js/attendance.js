@@ -167,6 +167,8 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     preview.removeAttribute('src');
     submitBtn.disabled = true;
+    submitBtn.textContent = 'Submit Fajr Attendance';
+    retakeBtn.disabled = false;
     previewWrap.hidden = true;
     cameraLiveWrap.hidden = true;
     cameraStartWrap.hidden = false;
@@ -186,13 +188,29 @@ document.addEventListener('DOMContentLoaded', function () {
     if (cachedDash && cachedHist) {
       applyAttendancePayload(cachedDash, cachedHist);
     }
-    const [dashboard, history] = await Promise.all([
+    const results = await Promise.allSettled([
       api('/api/dashboard?lite=1'),
       api('/api/attendance/history')
     ]);
-    setCachedApi('dashboard-lite', dashboard);
-    setCachedApi('attendance-history', history);
-    applyAttendancePayload(dashboard, history);
+    const dashboard = results[0].status === 'fulfilled' ? results[0].value : null;
+    const history = results[1].status === 'fulfilled' ? results[1].value : null;
+    if (dashboard) {
+      syncTimezoneHint(dashboard.timezone);
+      setCachedApi('dashboard-lite', dashboard);
+    }
+    if (history) {
+      setCachedApi('attendance-history', history);
+    }
+    if (dashboard || history) {
+      applyAttendancePayload(
+        dashboard || cachedDash || { today: localIsoDate(new Date()), timezone: '', today_status: 'pending', deadline: '10:00' },
+        history || cachedHist || { dates: [], entries: [], timezone: '' }
+      );
+    }
+    const firstRejected = results.find(function (r) { return r.status === 'rejected'; });
+    if (firstRejected && !dashboard && !history) {
+      throw firstRejected.reason;
+    }
   }
 
   // Kick off background load AFTER registering all click handlers below
@@ -205,18 +223,6 @@ document.addEventListener('DOMContentLoaded', function () {
     const text = $('statusText');
     const tsEl = $('todayTimestamp');
     const proofWrap = $('proofPhotoWrap');
-    const sadaqahAlert = $('sadaqahAlert');
-    const sadaqahAlertText = $('sadaqahAlertText');
-
-    if (data.pending_sadaqah_count > 0) {
-      const n = data.pending_sadaqah_count;
-      sadaqahAlertText.textContent =
-        'You have ' + n + ' missed Fajr ' + (n === 1 ? 'day' : 'days') +
-        ' pending Sadaqah (₹10 or ₹20). Pay Sadaqah and share the screenshot on the Sadaqah page.';
-      sadaqahAlert.hidden = false;
-    } else {
-      sadaqahAlert.hidden = true;
-    }
 
     if (data.today_status === 'completed') {
       stopStream();
@@ -235,16 +241,15 @@ document.addEventListener('DOMContentLoaded', function () {
         proofWrap.hidden = false;
       }
     } else if (data.today_status === 'missed') {
-      stopStream();
       pill.className = 'pill pill-missed';
       pill.textContent = 'Missed';
-      text.textContent = "Today's deadline (" + data.deadline + ') has passed, so today cannot be recorded. Submit before the deadline tomorrow, insha\'Allah.';
+      text.textContent = "Today's deadline (" + (data.deadline || '10:00') + ') has passed. Submit before ' + (data.deadline || '10:00') + ' local time tomorrow to count toward your streak, insha\'Allah.';
       tsEl.hidden = true;
-      uploadCard.hidden = true;
+      uploadCard.hidden = false;
     } else {
       pill.className = 'pill pill-pending';
       pill.textContent = 'Pending';
-      text.textContent = 'Prayed Fajr today? Open the camera and snap a mosque photo before ' + data.deadline + ' local time.';
+      text.textContent = 'Prayed Fajr today? Open the camera and snap a mosque photo before ' + (data.deadline || '10:00') + ' local time.';
       tsEl.hidden = true;
       uploadCard.hidden = false;
     }
@@ -388,7 +393,7 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   captureBtn.addEventListener('click', function () {
-    if (!video.videoWidth || !video.videoHeight) {
+    if (!video.videoWidth || !video.videoHeight || video.readyState < 2) {
       showCameraError('Camera stream is not ready yet. Please wait a second and try again.');
       return;
     }
@@ -399,8 +404,8 @@ document.addEventListener('DOMContentLoaded', function () {
         showCameraError('Could not capture photo from camera.');
         return;
       }
-      if (blob.size > 5 * 1024 * 1024) {
-        showCameraError('Captured photo exceeded 5 MB. Please try again.');
+      if (blob.size > 4 * 1024 * 1024) {
+        showCameraError('Captured photo is too large to upload. Please retake in better framing.');
         return;
       }
       capturedBlob = blob;
@@ -442,11 +447,19 @@ document.addEventListener('DOMContentLoaded', function () {
     try {
       const fd = new FormData();
       fd.append('photo', capturedBlob, 'mosque-snap.jpg');
-      await api('/api/attendance/submit', { method: 'POST', body: fd });
+      const res = await api('/api/attendance/submit', { method: 'POST', body: fd });
       clearCachedApi();
       toast('Alhamdulillah! Fajr attendance recorded. 🔥', 'success');
       resetToStart();
-      await loadAttendanceData();
+      renderStatus({
+        today: res.attendance_date,
+        today_status: res.today_status || 'completed',
+        today_submitted_at: res.created_at,
+        photo_url: res.photo_url,
+        deadline: '',
+        pending_sadaqah_count: 0
+      });
+      loadAttendanceData().catch(function () {});
     } catch (err) {
       if (err.message !== 'redirect') toast(err.message, 'error');
       submitBtn.disabled = false;

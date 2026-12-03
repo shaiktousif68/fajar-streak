@@ -4,6 +4,7 @@ document.addEventListener('DOMContentLoaded', function () {
   const $ = function (id) { return document.getElementById(id); };
 
   api('/api/profile').then(function (p) {
+    syncTimezoneHint(p.timezone);
     $('profileName').textContent = p.name;
     $('profileEmail').textContent = p.email;
     $('profileTz').textContent = p.timezone || 'UTC';
