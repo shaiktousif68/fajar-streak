@@ -77,6 +77,11 @@ with appmod.app.test_client() as auth_c:
         r = auth_c.get(page)
         html = r.get_data(as_text=True)
         check(f"authenticated page {page} renders", r.status_code == 200 and "Fajr" in html)
+        if page == "/dashboard":
+            check(
+                "dashboard renders simple rules and Sadaqah guide",
+                "How It Works" in html and "Miss 1 Day = Streak On Hold" in html and "Miss 2 Days in a Row = Streak Broken" in html,
+            )
         if page == "/attendance":
             check(
                 "attendance page is camera-only and shows snap section without sadaqah banner",
@@ -92,7 +97,14 @@ s, l = compute_streaks(d, T("2026-12-02"), today_missed=False)
 check("streak alive when yesterday done, today pending", s == 3 and l == 3, f"-> {s},{l}")
 
 s, l = compute_streaks(d, T("2026-12-02"), today_missed=True)
-check("streak resets if today missed", s == 0 and l == 3, f"-> {s},{l}")
+check("streak holds when only 1 day (today) is missed", s == 3 and l == 3, f"-> {s},{l}")
+
+d_gap1 = ["2026-11-28", "2026-11-29", "2026-11-30"]  # missed 2026-12-01 (1 day)
+s, l = compute_streaks(d_gap1, T("2026-12-02"), today_missed=False)
+check("streak still on hold after 1 missed day while today is pending", s == 3 and l == 3, f"-> {s},{l}")
+
+s, l = compute_streaks(d_gap1, T("2026-12-02"), today_missed=True)
+check("streak breaks after 2 continuous missed days", s == 0 and l == 3, f"-> {s},{l}")
 
 s, l = compute_streaks(["2026-11-30", "2026-12-01", "2026-12-02"], T("2026-12-02"), today_missed=False)
 check("streak counts today when done", s == 3 and l == 3, f"-> {s},{l}")
@@ -101,10 +113,13 @@ s, l = compute_streaks([], T("2026-12-02"), today_missed=False)
 check("empty history -> 0/0", s == 0 and l == 0, f"-> {s},{l}")
 
 s, l = compute_streaks(["2026-11-28", "2026-11-29", "2026-12-01", "2026-12-02"], T("2026-12-02"), today_missed=False)
-check("longest ignores gaps, current counts today", s == 2 and l == 2, f"-> {s},{l}")
+check("1-day missed gap holds and resumes streak", s == 4 and l == 4, f"-> {s},{l}")
 
-s, l = compute_streaks(["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-05", "2026-12-01"], T("2026-12-02"), today_missed=True)
-check("longest run of 3 preserved after reset", s == 0 and l == 3, f"-> {s},{l}")
+s, l = compute_streaks(["2026-11-27", "2026-11-28", "2026-12-01", "2026-12-02"], T("2026-12-02"), today_missed=False)
+check("2-day continuous gap breaks run while current resumes", s == 2 and l == 2, f"-> {s},{l}")
+
+s, l = compute_streaks(["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-06", "2026-11-30"], T("2026-12-02"), today_missed=True)
+check("longest run of 3 preserved after 2-day miss reset", s == 0 and l == 3, f"-> {s},{l}")
 
 # ---- 2b. Missed Fajr date calculation --------------------------------------
 # Joined 2026-11-30 at 06:00 (before 10:00 deadline), attended 2026-12-01, missed 2026-11-30 & 2026-12-02
@@ -841,9 +856,9 @@ with appmod.app.test_request_context("/api/attendance/submit"), \
 
 # ---- 13. Snap window (02:00 to 09:00) enforcement ---------------------------
 check(
-    "default Fajr window parses 02:00 start and 09:00 deadline",
+    "default Fajr window parses 02:00 start and 06:35 deadline",
     appmod._parse_hhmm(None, 2, 0) == ("02:00", 2, 0)
-    and appmod._parse_hhmm(None, 9, 0) == ("09:00", 9, 0)
+    and appmod._parse_hhmm(None, 6, 35) == ("06:35", 6, 35)
     and appmod.start_dt("UTC").hour == appmod.START_HOUR,
 )
 
@@ -851,7 +866,7 @@ with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
      patch.object(appmod, "SUPABASE_ANON_KEY", "anon-key"), \
      patch.object(appmod, "SUPABASE_SERVICE_ROLE_KEY", "srv-key"), \
      patch.object(appmod, "start_dt", return_value=datetime(2026, 12, 3, 2, 0, tzinfo=timezone.utc)), \
-     patch.object(appmod, "deadline_dt", return_value=datetime(2026, 12, 3, 9, 0, tzinfo=timezone.utc)), \
+     patch.object(appmod, "deadline_dt", return_value=datetime(2026, 12, 3, 6, 35, tzinfo=timezone.utc)), \
      patch.object(appmod, "datetime", wraps=datetime) as win_dt:
     with appmod.app.test_client() as sc_win:
         with sc_win.session_transaction() as sess:
@@ -861,9 +876,9 @@ with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
         early_r = sc_win.post("/api/attendance/submit", data={"photo": (io.BytesIO(buf.getvalue()), "snap.jpg")}, content_type="multipart/form-data")
         check("snap submission rejected before 02:00 AM start time", early_r.status_code == 400 and "opens at" in (early_r.get_json() or {}).get("error", "").lower(), f"-> {early_r.status_code} {early_r.get_json()}")
 
-        win_dt.now.return_value = datetime(2026, 12, 3, 9, 5, tzinfo=timezone.utc)
+        win_dt.now.return_value = datetime(2026, 12, 3, 6, 40, tzinfo=timezone.utc)
         late_r = sc_win.post("/api/attendance/submit", data={"photo": (io.BytesIO(buf.getvalue()), "snap.jpg")}, content_type="multipart/form-data")
-        check("snap submission rejected at/after 09:00 AM deadline", late_r.status_code == 400 and "insha'allah" in (late_r.get_json() or {}).get("error", "").lower(), f"-> {late_r.status_code} {late_r.get_json()}")
+        check("snap submission rejected at/after 06:35 AM deadline", late_r.status_code == 400 and "insha'allah" in (late_r.get_json() or {}).get("error", "").lower(), f"-> {late_r.status_code} {late_r.get_json()}")
 
 # ---- 14. Signup email_redirect_to and /auth/confirm -------------------------
 conf_page = c.get("/auth/confirm")
@@ -1060,6 +1075,40 @@ check(
     and "with check (auth.uid() = id)" in schema_sql
     and "with check (true)" not in schema_sql,
 )
+
+# Even if snap_views DB table fails/missing, memory fallback strictly enforces 2-view limit
+no_sv_store = {
+    "attendances": [
+        {"id": "att-mem-only", "user_id": "u-fr", "attendance_date": "2026-12-09", "photo_path": "u-fr/2026-12-09.jpg", "thumb_path": None, "photo_expired_at": None, "created_at": "2026-12-09T01:10:00+00:00"},
+    ],
+}
+no_sv_admin = FakeAdmin(no_sv_store)
+_orig_tbl_fn = no_sv_admin.table
+def _fail_snap_views_table(name):
+    if name == "snap_views":
+        raise RuntimeError("Could not find the table 'public.snap_views' in the schema cache")
+    return _orig_tbl_fn(name)
+no_sv_admin.table = _fail_snap_views_table
+
+with patch.object(appmod, "SUPABASE_URL", "https://example.supabase.co"), \
+     patch.object(appmod, "SUPABASE_ANON_KEY", "anon-key"), \
+     patch.object(appmod, "SUPABASE_SERVICE_ROLE_KEY", "srv-key"), \
+     patch.object(appmod, "get_admin", return_value=no_sv_admin), \
+     patch.object(appmod, "get_user_client", return_value=no_sv_admin), \
+     patch.object(appmod, "signed_url", return_value="https://signed.local/mosque-proofs/u-fr/2026-12-09.jpg"):
+    with appmod.app.test_client() as sc_sv:
+        with sc_sv.session_transaction() as sess:
+            sess["user"] = {"id": "u-me-mem", "email": "m@example.com", "name": "M", "friend_code": "MEM123", "timezone": "UTC", "access_token": "x", "refresh_token": "y"}
+        v1 = sc_sv.get("/api/attendance/photo/att-mem-only").get_json() or {}
+        v2 = sc_sv.get("/api/attendance/photo/att-mem-only").get_json() or {}
+        v3 = sc_sv.get("/api/attendance/photo/att-mem-only").get_json() or {}
+        check(
+            "friend snap 2-view limit still blocks 3rd view even when snap_views table is unmigrated",
+            v1.get("view_count") == 1 and v1.get("already_viewed") is False
+            and v2.get("view_count") == 2 and v2.get("already_viewed") is False
+            and v3.get("already_viewed") is True and v3.get("photo_url") is None,
+            f"-> v1={v1.get('view_count')} v2={v2.get('view_count')} v3_blocked={v3.get('already_viewed')}",
+        )
 
 print()
 if failures:

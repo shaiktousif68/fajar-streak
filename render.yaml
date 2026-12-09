@@ -16,7 +16,7 @@ services:
       - key: FAJR_START_TIME
         value: "02:00"
       - key: FAJR_DEADLINE
-        value: "09:00"
+        value: "06:35"
       - key: SESSION_COOKIE_SECURE
         value: "true"
       - key: PHOTO_RETENTION_DAYS

@@ -4,9 +4,10 @@ Rules
 -----
 * A "Fajr day" is a calendar date in the user's local timezone.
 * Every successful daily Fajr attendance increases the streak by one.
-* If a day is missed (no submission and the daily deadline has passed),
-  the current streak resets to zero.
-* The longest streak is the longest run of consecutive attended days.
+* Missing 1 day keeps the current streak on hold (it does not break).
+* Missing 2 continuous days (two consecutive missed Fajr deadlines) resets the
+  current streak to zero.
+* The longest streak is the longest run of attended days without a 2-day miss.
 """
 
 from datetime import date, timedelta
@@ -32,36 +33,38 @@ def compute_streaks(attendance_dates, today, today_missed=False):
             except ValueError:
                 continue
 
-    # ---- Longest streak: longest consecutive run anywhere in history ----
+    sorted_days = sorted(days)
+
+    # ---- Longest streak: run breaks only after 2+ continuous missed days (gap >= 3 days) ----
     longest = 0
     run = 0
     prev = None
-    for d in sorted(days):
-        run = run + 1 if (prev is not None and d - prev == timedelta(days=1)) else 1
+    for d in sorted_days:
+        run = run + 1 if (prev is not None and (d - prev).days <= 2) else 1
         prev = d
         if run > longest:
             longest = run
 
     # ---- Current streak ----
-    if today in days:
-        # Today completed: count back from today.
-        streak = 1
-        d = today - timedelta(days=1)
-        while d in days:
-            streak += 1
-            d -= timedelta(days=1)
-    elif today_missed:
-        # Today is over and not completed: the streak is broken.
-        streak = 0
-    elif (today - timedelta(days=1)) in days:
-        # Yesterday completed, today still open: streak is still alive.
-        streak = 1
-        d = today - timedelta(days=2)
-        while d in days:
-            streak += 1
-            d -= timedelta(days=1)
-    else:
-        streak = 0
+    eligible = [d for d in sorted_days if d <= today]
+    if not eligible:
+        return 0, longest
+
+    last_day = eligible[-1]
+    gap_to_today = (today - last_day).days
+    # Streak holds for 1 missed day; breaks only after 2 continuous missed days:
+    # - gap == 0: today completed (alive)
+    # - gap == 1: yesterday completed -> alive (even if today missed, that's only 1 missed day)
+    # - gap == 2: yesterday missed -> alive ONLY while today is not missed yet
+    # - gap >= 3: at least 2 continuous missed days -> broken
+    if gap_to_today >= 3 or (gap_to_today == 2 and today_missed):
+        return 0, longest
+
+    streak = 1
+    idx = len(eligible) - 1
+    while idx > 0 and (eligible[idx] - eligible[idx - 1]).days <= 2:
+        streak += 1
+        idx -= 1
 
     return streak, longest
 

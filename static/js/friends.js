@@ -63,16 +63,20 @@ document.addEventListener('DOMContentLoaded', async function () {
       const snapBtn = snapThumbButtonHtml(f);
       return (
         '<div class="friend-item">' +
-        avatarHtml(f.name, f.avatar_url, 'avatar avatar-md') +
-        '<div class="friend-meta">' +
-          '<div class="friend-name">' + escapeHtml(f.name) + '</div>' +
+        '<div class="friend-row-top">' +
+          avatarHtml(f.name, f.avatar_url, 'avatar avatar-md') +
+          '<div class="friend-meta">' +
+            '<div class="friend-name">' + escapeHtml(f.name) + '</div>' +
+          '</div>' +
+          '<span class="friend-streak">' + streakHtml(f.streak, f.longest_streak, f.today_status) + '</span>' +
+          '<span class="status-dot ' + f.today_status + '" title="' + statusLabel(f.today_status) + '"></span>' +
+        '</div>' +
+        '<div class="friend-row-bottom">' +
           '<div class="friend-sub">' + statusLabel(f.today_status, f.streak, f.longest_streak) + ' · best ' + f.longest_streak + ' days' +
             (sadBadge ? ' · ' + sadBadge : '') +
           '</div>' +
+          snapBtn +
         '</div>' +
-        snapBtn +
-        '<span class="friend-streak">' + streakHtml(f.streak, f.longest_streak, f.today_status) + '</span>' +
-        '<span class="status-dot ' + f.today_status + '" title="' + statusLabel(f.today_status) + '"></span>' +
         '</div>'
       );
     }).join('');
@@ -159,7 +163,9 @@ function streakHtml(n, longest, todayStatus) {
 
 function statusLabel(status, streak, longest) {
   if (status === 'completed') return 'Done today ✓';
-  if (status === 'missed') return 'Missed Fajr · Streak Broken';
+  if (status === 'missed') {
+    return (streak || 0) > 0 ? 'Missed today · Streak on hold' : 'Missed Fajr · Streak Broken';
+  }
   if (streak === 0 && longest > 0) return 'Streak Broken';
   return 'Not yet today';
 }

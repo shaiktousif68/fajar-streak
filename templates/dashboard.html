@@ -100,9 +100,54 @@
     </div>
   </section>
 
+  <!-- Rules & Sadaqah -->
+  <section class="card rules-card">
+    <div class="card-head">
+      <h3>How It Works · Rules</h3>
+      <span class="sub">simple guide</span>
+    </div>
+    <ul class="rules-list">
+      <li>
+        <span class="rule-icon">📸</span>
+        <div>
+          <strong>Snap Time ({{ start_time }} – {{ deadline }})</strong>
+          <p>Take your mosque photo between <b>{{ start_time }}</b> and <b>{{ deadline }}</b> local time. After <b>{{ deadline }}</b>, today's snap closes.</p>
+        </div>
+      </li>
+      <li>
+        <span class="rule-icon">⏸️</span>
+        <div>
+          <strong>Miss 1 Day = Streak On Hold</strong>
+          <p>If you miss 1 day, your streak is kept on hold and does not break. Snap on time the next day to continue it.</p>
+        </div>
+      </li>
+      <li>
+        <span class="rule-icon">💔</span>
+        <div>
+          <strong>Miss 2 Days in a Row = Streak Broken</strong>
+          <p>If you miss 2 continuous days, your current streak resets to <b>0</b> (your Best streak is always saved).</p>
+        </div>
+      </li>
+      <li>
+        <span class="rule-icon">👁️</span>
+        <div>
+          <strong>Friend Snaps (2 Views Only)</strong>
+          <p>Friends' Fajr photos stay hidden in the list and can only be opened up to <b>2 times</b>.</p>
+        </div>
+      </li>
+      <li>
+        <span class="rule-icon">💛</span>
+        <div>
+          <strong>Missed Fajr Sadaqah (₹10 or ₹20)</strong>
+          <p>If you miss a day, give <b>₹10 or ₹20</b> as Sadaqah and upload the receipt on the <a class="link" href="/sadaqah">Sadaqah</a> page. Everyone sees <b>Not Paid · Payment Pending</b> until you upload proof.</p>
+        </div>
+      </li>
+    </ul>
+  </section>
+
 </div>
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/dashboard.js"></script>
+<script src="/static/js/dashboard.js?v=31"></script>
 {% endblock %}

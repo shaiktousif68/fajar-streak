@@ -195,6 +195,9 @@ function sadaqahBadgeHtml(status, pendingCount, paidInr) {
 
 const FS_VIEWED_SNAPS_KEY = 'fs-viewed-snaps-v2';
 const MAX_FRIEND_SNAP_VIEWS = 2;
+const _memLocalSnapViews = {};
+const _snapInFlight = new Set();
+
 function getViewedSnapsMap() {
   try {
     const raw = localStorage.getItem(FS_VIEWED_SNAPS_KEY);
@@ -207,14 +210,16 @@ function getViewedSnapsMap() {
 
 function getSnapViewCountLocally(attendanceId) {
   if (!attendanceId) return 0;
-  return Number(getViewedSnapsMap()[attendanceId] || 0);
+  return Math.max(Number(getViewedSnapsMap()[attendanceId] || 0), Number(_memLocalSnapViews[attendanceId] || 0));
 }
 
 function setSnapViewCountLocally(attendanceId, count) {
   if (!attendanceId) return;
+  const nextCount = Math.max(Number(count || 0), Number(_memLocalSnapViews[attendanceId] || 0));
+  _memLocalSnapViews[attendanceId] = nextCount;
   try {
     const map = getViewedSnapsMap();
-    map[attendanceId] = count;
+    map[attendanceId] = nextCount;
     const keys = Object.keys(map);
     if (keys.length > 100) {
       keys.slice(0, keys.length - 100).forEach(function (k) { delete map[k]; });
@@ -223,13 +228,13 @@ function setSnapViewCountLocally(attendanceId, count) {
   } catch (e) {}
 
   document.querySelectorAll('[data-snap-id="' + CSS.escape(attendanceId) + '"]').forEach(function (btn) {
-    if (count >= MAX_FRIEND_SNAP_VIEWS) {
+    if (nextCount >= MAX_FRIEND_SNAP_VIEWS) {
       const badge = document.createElement('span');
       badge.className = 'pill pill-viewed pill-xs';
       badge.textContent = 'Viewed (2/2) ✓';
       btn.replaceWith(badge);
     } else {
-      const left = MAX_FRIEND_SNAP_VIEWS - count;
+      const left = MAX_FRIEND_SNAP_VIEWS - nextCount;
       btn.textContent = '👁 View Snap (' + left + ' left)';
     }
   });
@@ -312,6 +317,7 @@ function openSnapModal(name, photoUrl, submittedAt, tz) {
 }
 
 async function openAttendanceSnap(attendanceId, name, thumbUrl, submittedAt, tz) {
+  if (!attendanceId || _snapInFlight.has(attendanceId)) return;
   const modal = document.getElementById('snapModal');
   const title = document.getElementById('snapModalTitle');
   const timeEl = document.getElementById('snapModalTime');
@@ -334,6 +340,7 @@ async function openAttendanceSnap(attendanceId, name, thumbUrl, submittedAt, tz)
     }
   }
   modal.hidden = false;
+  _snapInFlight.add(attendanceId);
   try {
     const res = await api('/api/attendance/photo/' + encodeURIComponent(attendanceId));
     if (res.expired) {
@@ -381,6 +388,8 @@ async function openAttendanceSnap(attendanceId, name, thumbUrl, submittedAt, tz)
     timeEl.textContent = submittedPrefix || 'Snap unavailable';
     setSnapModalState(errMsg, true);
     if (errMsg !== 'redirect') toast(errMsg, 'error');
+  } finally {
+    _snapInFlight.delete(attendanceId);
   }
 }
 

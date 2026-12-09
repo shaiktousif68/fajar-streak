@@ -9,7 +9,7 @@ Set these environment variables (see .env.example):
   SUPABASE_SERVICE_ROLE_KEY   Supabase Dashboard > Settings > API Keys
   SECRET_KEY                  long random string for Flask sessions
   FAJR_START_TIME             daily snap window start, e.g. 02:00 (user's local time)
-  FAJR_DEADLINE               daily submission deadline, e.g. 09:00 (user's local time)
+  FAJR_DEADLINE               daily submission deadline, e.g. 06:35 (user's local time)
 """
 
 import base64
@@ -110,10 +110,26 @@ def _parse_hhmm(raw, default_hour, default_minute):
     return f"{default_hour:02d}:{default_minute:02d}", default_hour, default_minute
 
 
-# Daily snap window in the user's local timezone ("02:00" to "09:00").
+# Daily snap window in the user's local timezone ("02:00" to "06:35").
 FAJR_START_TIME, START_HOUR, START_MINUTE = _parse_hhmm(os.environ.get("FAJR_START_TIME"), 2, 0)
-FAJR_DEADLINE, DEADLINE_HOUR, DEADLINE_MINUTE = _parse_hhmm(os.environ.get("FAJR_DEADLINE"), 9, 0)
+FAJR_DEADLINE, DEADLINE_HOUR, DEADLINE_MINUTE = _parse_hhmm(os.environ.get("FAJR_DEADLINE"), 6, 35)
 MAX_FRIEND_SNAP_VIEWS = 2
+
+_mem_snap_views_lock = threading.Lock()
+_mem_snap_views = {}
+
+
+def _get_mem_snap_view(attendance_id, viewer_id):
+    with _mem_snap_views_lock:
+        return int(_mem_snap_views.get((attendance_id, viewer_id), 0))
+
+
+def _set_mem_snap_view(attendance_id, viewer_id, count):
+    with _mem_snap_views_lock:
+        if len(_mem_snap_views) > 4000:
+            _mem_snap_views.clear()
+        prev = int(_mem_snap_views.get((attendance_id, viewer_id), 0))
+        _mem_snap_views[(attendance_id, viewer_id)] = max(prev, int(count))
 
 # Friend code alphabet: no 0/O/1/I to avoid confusion.
 FRIEND_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -1097,55 +1113,61 @@ def friends_with_streaks(limit=None, include_thumbs=True):
 
     # Do not expose friend mosque photos inline: allow at most MAX_FRIEND_SNAP_VIEWS (2) views per snap.
     snap_att_ids = [item["today_attendance_id"] for item in out if item.get("can_view_snap")]
-    if snap_att_ids and not _use_schema_fallback("snap_views_missing"):
+    if snap_att_ids:
         view_counts = {}
-        try:
-            if _use_schema_fallback("snap_views_col"):
-                vrows = _data(db_call(
-                    lambda c: c.table("snap_views")
-                    .select("attendance_id")
-                    .eq("viewer_id", uid)
-                    .in_("attendance_id", snap_att_ids)
-                    .execute()
-                ), []) or []
-            else:
-                try:
-                    vrows = _data(db_call(
-                        lambda c: c.table("snap_views")
-                        .select("attendance_id,view_count")
+        if not _use_schema_fallback("snap_views_missing"):
+            try:
+                admin = get_admin()
+                if _use_schema_fallback("snap_views_col"):
+                    vrows = _data(
+                        admin.table("snap_views")
+                        .select("attendance_id")
                         .eq("viewer_id", uid)
                         .in_("attendance_id", snap_att_ids)
-                        .execute()
-                    ), []) or []
-                except Exception as col_err:
-                    if _is_missing_column_error(col_err):
-                        _mark_schema_fallback("snap_views_col")
-                        vrows = _data(db_call(
-                            lambda c: c.table("snap_views")
-                            .select("attendance_id")
+                        .execute(),
+                        [],
+                    ) or []
+                else:
+                    try:
+                        vrows = _data(
+                            admin.table("snap_views")
+                            .select("attendance_id,view_count")
                             .eq("viewer_id", uid)
                             .in_("attendance_id", snap_att_ids)
-                            .execute()
-                        ), []) or []
-                    else:
-                        raise
-            for r in vrows:
-                aid = r.get("attendance_id")
-                if aid:
-                    view_counts[aid] = max(1, int(r.get("view_count") or 1))
-        except Exception as e:
-            if _is_schema_or_perm_error(e):
-                _mark_schema_fallback("snap_views_missing")
-            logger.debug("Snap view lookup skipped: %s", _safe_err_msg(e))
+                            .execute(),
+                            [],
+                        ) or []
+                    except Exception as col_err:
+                        if _is_missing_column_error(col_err):
+                            _mark_schema_fallback("snap_views_col")
+                            vrows = _data(
+                                admin.table("snap_views")
+                                .select("attendance_id")
+                                .eq("viewer_id", uid)
+                                .in_("attendance_id", snap_att_ids)
+                                .execute(),
+                                [],
+                            ) or []
+                        else:
+                            raise
+                for r in vrows:
+                    aid = r.get("attendance_id")
+                    if aid:
+                        view_counts[aid] = max(1, int(r.get("view_count") or 1))
+            except Exception as e:
+                if _is_schema_or_perm_error(e):
+                    _mark_schema_fallback("snap_views_missing")
+                logger.debug("Snap view lookup skipped: %s", _safe_err_msg(e))
         for item in out:
             aid = item.get("today_attendance_id")
-            if aid and aid in view_counts:
-                cnt = view_counts[aid]
-                left = max(0, MAX_FRIEND_SNAP_VIEWS - cnt)
-                item["snap_view_count"] = cnt
-                item["snap_views_left"] = left
-                item["today_snap_viewed"] = cnt >= MAX_FRIEND_SNAP_VIEWS
-                item["can_view_snap"] = left > 0
+            if aid:
+                cnt = max(view_counts.get(aid, 0), _get_mem_snap_view(aid, uid))
+                if cnt > 0:
+                    left = max(0, MAX_FRIEND_SNAP_VIEWS - cnt)
+                    item["snap_view_count"] = cnt
+                    item["snap_views_left"] = left
+                    item["today_snap_viewed"] = cnt >= MAX_FRIEND_SNAP_VIEWS
+                    item["can_view_snap"] = left > 0
 
     out.sort(key=_leaderboard_sort_key, reverse=True)
     if limit:
@@ -1183,7 +1205,7 @@ def auth_confirm_page():
 @app.route("/dashboard")
 @login_required
 def dashboard_page():
-    return render_template("dashboard.html")
+    return render_template("dashboard.html", start_time=FAJR_START_TIME, deadline=FAJR_DEADLINE)
 
 
 @app.route("/friends")
@@ -1851,10 +1873,10 @@ def api_attendance_photo_by_id(attendance_id):
     prev_count = 0
     thumb_path = rec.get("thumb_path") if rec.get("thumb_path") != rec.get("photo_path") else None
 
-    def _lookup_friend_view(token):
+    def _lookup_friend_view():
         if _use_schema_fallback("snap_views_missing"):
             return None
-        client = get_user_client(token)
+        client = get_admin()
         try:
             if _use_schema_fallback("snap_views_col"):
                 return _first(
@@ -1892,9 +1914,8 @@ def api_attendance_photo_by_id(attendance_id):
             logger.debug("Snap view check skipped: %s", _safe_err_msg(view_err))
             return None
 
-    token = current_user().get("access_token")
     with ThreadPoolExecutor(max_workers=2) as pool:
-        view_future = pool.submit(_lookup_friend_view, token) if is_friend_view else None
+        view_future = pool.submit(_lookup_friend_view) if is_friend_view else None
         thumb_future = pool.submit(signed_url, "mosque-proofs", thumb_path, url_expiry) if thumb_path else None
         photo_url = signed_url("mosque-proofs", rec["photo_path"], expiry=url_expiry)
         if view_future is not None:
@@ -1902,7 +1923,8 @@ def api_attendance_photo_by_id(attendance_id):
         thumb_url = thumb_future.result() if thumb_future is not None else None
 
     if is_friend_view:
-        prev_count = int(existing_view.get("view_count") or 1) if existing_view else 0
+        db_count = int(existing_view.get("view_count") or 1) if existing_view else 0
+        prev_count = max(db_count, _get_mem_snap_view(attendance_id, uid))
         if prev_count >= MAX_FRIEND_SNAP_VIEWS:
             return jsonify(
                 expired=False,
@@ -1924,49 +1946,45 @@ def api_attendance_photo_by_id(attendance_id):
             return jsonify(error="This snap photo is no longer available in storage."), 404
         return jsonify(error="Could not load this Fajr snap photo right now. Please try again."), 502
 
-    if is_friend_view and not _use_schema_fallback("snap_views_missing"):
+    if is_friend_view:
         view_count = prev_count + 1
         views_left = max(0, MAX_FRIEND_SNAP_VIEWS - view_count)
-        try:
-            if existing_view is None:
-                if _use_schema_fallback("snap_views_col"):
-                    db_call(
-                        lambda c: c.table("snap_views")
-                        .insert({"attendance_id": attendance_id, "viewer_id": uid})
-                        .execute()
-                    )
-                else:
+        _set_mem_snap_view(attendance_id, uid, view_count)
+        if not _use_schema_fallback("snap_views_missing"):
+            try:
+                admin = get_admin()
+                if existing_view is None:
+                    if _use_schema_fallback("snap_views_col"):
+                        admin.table("snap_views").insert(
+                            {"attendance_id": attendance_id, "viewer_id": uid}
+                        ).execute()
+                    else:
+                        try:
+                            admin.table("snap_views").insert(
+                                {"attendance_id": attendance_id, "viewer_id": uid, "view_count": 1}
+                            ).execute()
+                        except Exception as write_err:
+                            if _is_missing_column_error(write_err):
+                                _mark_schema_fallback("snap_views_col")
+                                admin.table("snap_views").insert(
+                                    {"attendance_id": attendance_id, "viewer_id": uid}
+                                ).execute()
+                            else:
+                                raise
+                elif not _use_schema_fallback("snap_views_col"):
                     try:
-                        db_call(
-                            lambda c: c.table("snap_views")
-                            .insert({"attendance_id": attendance_id, "viewer_id": uid, "view_count": 1})
-                            .execute()
-                        )
-                    except Exception as write_err:
-                        if _is_missing_column_error(write_err):
+                        admin.table("snap_views").update(
+                            {"view_count": view_count}
+                        ).eq("attendance_id", attendance_id).eq("viewer_id", uid).execute()
+                    except Exception as upd_err:
+                        if _is_missing_column_error(upd_err):
                             _mark_schema_fallback("snap_views_col")
-                            db_call(
-                                lambda c: c.table("snap_views")
-                                .insert({"attendance_id": attendance_id, "viewer_id": uid})
-                                .execute()
-                            )
                         else:
                             raise
-            else:
-                db_call(
-                    lambda c: c.table("snap_views")
-                    .update({"view_count": view_count})
-                    .eq("attendance_id", attendance_id)
-                    .eq("viewer_id", uid)
-                    .execute()
-                )
-        except Exception as view_err:
-            if _is_schema_or_perm_error(view_err):
-                _mark_schema_fallback("snap_views_missing")
-            logger.debug("Snap view write skipped: %s", _safe_err_msg(view_err))
-    elif is_friend_view:
-        view_count = prev_count + 1
-        views_left = max(0, MAX_FRIEND_SNAP_VIEWS - view_count)
+            except Exception as view_err:
+                if _is_schema_or_perm_error(view_err):
+                    _mark_schema_fallback("snap_views_missing")
+                logger.debug("Snap view write skipped: %s", _safe_err_msg(view_err))
 
     return jsonify(
         expired=False,

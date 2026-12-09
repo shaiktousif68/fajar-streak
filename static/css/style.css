@@ -247,17 +247,41 @@ h3 { font-size: 1.05rem; }
 .friend-list { display: flex; flex-direction: column; gap: 10px; }
 .friend-item {
   display: flex;
-  align-items: center;
-  gap: 12px;
+  flex-direction: column;
+  gap: 6px;
   background: rgba(0, 0, 0, 0.22);
   border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: var(--radius-sm);
   padding: 10px 12px;
 }
-.friend-item .friend-meta { flex: 1; min-width: 0; }
-.friend-name { font-weight: 600; font-size: 0.95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.friend-sub { font-size: 0.76rem; color: var(--muted); }
-.friend-streak { font-weight: 800; color: var(--gold-soft); font-size: 0.95rem; white-space: nowrap; }
+.friend-row-top,
+.lb-row-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 10px;
+  width: 100%;
+}
+.friend-row-bottom,
+.lb-row-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.friend-row-bottom { padding-left: 52px; }
+.sadaqah-row-bottom { padding-left: 42px; }
+.lb-row-bottom { padding-left: 74px; }
+.friend-item .friend-meta,
+.leaderboard li .lb-meta {
+  flex: 1 1 130px;
+  min-width: 110px;
+}
+.friend-name { font-weight: 600; font-size: 0.95rem; line-height: 1.3; word-break: normal; overflow-wrap: break-word; }
+.friend-sub { font-size: 0.78rem; color: var(--muted); line-height: 1.35; word-break: normal; overflow-wrap: break-word; }
+.friend-streak { font-weight: 800; color: var(--gold-soft); font-size: 0.92rem; white-space: nowrap; flex: 0 0 auto; margin-left: auto; }
 .friend-streak .flame { font-size: 0.9rem; }
 .status-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
 .status-dot.completed { background: var(--green); box-shadow: 0 0 8px rgba(53, 208, 127, 0.7); }
@@ -268,9 +292,9 @@ h3 { font-size: 1.05rem; }
 .leaderboard { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .leaderboard li {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 4px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 4px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
 }
 .leaderboard li:last-child { border-bottom: none; }
@@ -287,19 +311,19 @@ h3 { font-size: 1.05rem; }
 .rank-2 { background: linear-gradient(135deg, #d5dde2, #8fa1ad); color: #14202a; }
 .rank-3 { background: linear-gradient(135deg, #e0b184, #a56b3a); color: #2b1606; }
 .lb-meta { flex: 1; min-width: 0; }
-.lb-streak { font-weight: 800; color: var(--gold-soft); font-size: 0.95rem; white-space: nowrap; }
+.lb-streak { font-weight: 800; color: var(--gold-soft); font-size: 0.95rem; white-space: nowrap; flex: 0 0 auto; margin-left: auto; }
 
 /* ---- request list ---- */
 .request-list { display: flex; flex-direction: column; gap: 10px; }
 .request-item {
-  display: flex; align-items: center; gap: 12px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
   background: rgba(0, 0, 0, 0.22);
   border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: var(--radius-sm);
   padding: 10px 12px;
 }
-.request-item .friend-meta { flex: 1; min-width: 0; }
-.request-actions { display: flex; gap: 8px; }
+.request-item .friend-meta { flex: 1 1 150px; min-width: 130px; }
+.request-actions { display: flex; gap: 8px; margin-left: auto; }
 
 /* ---- friend code display ---- */
 .code-card { text-align: center; }
@@ -798,4 +822,48 @@ h3 { font-size: 1.05rem; }
   border: 1px dashed rgba(255, 255, 255, 0.14);
   color: var(--muted);
   font-size: 0.82rem;
+}
+
+@media (max-width: 480px) {
+  .friend-row-bottom,
+  .lb-row-bottom {
+    padding-left: 0;
+  }
+}
+
+/* ---- rules card ---- */
+.rules-card { grid-column: 1 / -1; }
+.rules-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rules-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.rule-icon {
+  font-size: 1.15rem;
+  line-height: 1.3;
+  flex: 0 0 auto;
+}
+.rules-list strong {
+  display: block;
+  font-size: 0.9rem;
+  color: var(--gold-soft);
+  margin-bottom: 2px;
+}
+.rules-list p {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.45;
 }

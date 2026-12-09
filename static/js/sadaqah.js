@@ -109,7 +109,7 @@ document.addEventListener('DOMContentLoaded', async function () {
       if (r.today_status === 'completed') {
         fajrInfo = 'Prayed Fajr ✓ · ' + escapeHtml(r.streak || 0) + 'd streak';
       } else if (r.missed_today || r.today_status === 'missed') {
-        fajrInfo = 'Missed Fajr · Streak Broken';
+        fajrInfo = (r.streak || 0) > 0 ? 'Missed today · Streak on hold' : 'Missed Fajr · Streak Broken';
       } else if (r.total_missed > 0) {
         fajrInfo = escapeHtml(r.total_missed) + ' missed Fajr';
       }
@@ -119,12 +119,16 @@ document.addEventListener('DOMContentLoaded', async function () {
       }
       return (
         '<div class="friend-item">' +
-          avatarHtml(r.name, r.avatar_url, 'avatar avatar-sm') +
-          '<div class="friend-meta">' +
-            '<div class="friend-name">' + who + '</div>' +
+          '<div class="friend-row-top">' +
+            avatarHtml(r.name, r.avatar_url, 'avatar avatar-sm') +
+            '<div class="friend-meta">' +
+              '<div class="friend-name">' + who + '</div>' +
+            '</div>' +
+            badge +
+          '</div>' +
+          '<div class="friend-row-bottom sadaqah-row-bottom">' +
             '<div class="friend-sub">' + fajrInfo + ' · Total paid: ₹' + escapeHtml(r.total_sadaqah_paid_inr || 0) + '</div>' +
           '</div>' +
-          badge +
         '</div>'
       );
     }).join('');

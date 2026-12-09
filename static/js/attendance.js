@@ -203,7 +203,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     if (dashboard || history) {
       applyAttendancePayload(
-        dashboard || cachedDash || { today: localIsoDate(new Date()), timezone: '', today_status: 'pending', start_time: '02:00', deadline: '09:00' },
+        dashboard || cachedDash || { today: localIsoDate(new Date()), timezone: '', today_status: 'pending', start_time: '02:00', deadline: '06:35' },
         history || cachedHist || { dates: [], entries: [], timezone: '' }
       );
     }
@@ -225,7 +225,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const proofWrap = $('proofPhotoWrap');
     const windowClosedBox = $('windowClosedBox');
     const startLabel = data.start_time || '02:00';
-    const endLabel = data.deadline || '09:00';
+    const endLabel = data.deadline || '06:35';
 
     if (data.today_status === 'completed') {
       stopStream();

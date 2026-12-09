@@ -58,20 +58,22 @@ document.addEventListener('DOMContentLoaded', async function () {
       }
     } else if (data.today_status === 'missed') {
       pill.className = 'pill pill-missed';
-      pill.textContent = 'Missed';
-      todayText.textContent = "Today's deadline (" + (data.deadline || '09:00') + ") is over — snap cannot be sent. From tomorrow, insha'Allah, don't miss!";
+      pill.textContent = (data.streak || 0) > 0 ? 'Missed · Streak On Hold' : 'Missed';
+      todayText.textContent = (data.streak || 0) > 0
+        ? "Today's deadline (" + (data.deadline || '06:35') + ") is over — your streak is on hold for 1 missed day. Don't miss tomorrow or it breaks!"
+        : "Today's deadline (" + (data.deadline || '06:35') + ") is over — snap cannot be sent. From tomorrow, insha'Allah, don't miss!";
       action.textContent = 'View Fajr Attendance';
       action.href = '/attendance';
     } else if (data.window_open === false) {
       pill.className = 'pill pill-pending';
       pill.textContent = 'Opens ' + (data.start_time || '02:00');
-      todayText.textContent = 'Fajr snap window is ' + (data.start_time || '02:00') + ' – ' + (data.deadline || '09:00') + ' local time. Opens at ' + (data.start_time || '02:00') + '.';
+      todayText.textContent = 'Fajr snap window is ' + (data.start_time || '02:00') + ' – ' + (data.deadline || '06:35') + ' local time. Opens at ' + (data.start_time || '02:00') + '.';
       action.textContent = 'Go to Fajr Attendance';
       action.href = '/attendance';
     } else {
       pill.className = 'pill pill-pending';
       pill.textContent = 'Pending';
-      todayText.textContent = 'Have you prayed Fajr today? Snap your mosque photo between ' + (data.start_time || '02:00') + ' and ' + (data.deadline || '09:00') + ' local time.';
+      todayText.textContent = 'Have you prayed Fajr today? Snap your mosque photo between ' + (data.start_time || '02:00') + ' and ' + (data.deadline || '06:35') + ' local time.';
       action.textContent = 'Open Camera & Snap';
       action.href = '/attendance';
     }
@@ -119,14 +121,18 @@ document.addEventListener('DOMContentLoaded', async function () {
         const snapBtn = snapThumbButtonHtml(entry);
         return (
           '<li>' +
-          '<span class="rank rank-' + (rank <= 3 ? rank : 'x') + '">' + rank + '</span>' +
-          avatarHtml(entry.name, entry.avatar_url, 'avatar avatar-sm') +
-          '<div class="lb-meta friend-meta">' +
-            '<div class="friend-name">' + displayName + '</div>' +
-            '<div class="friend-sub">' + statusLabel(entry.today_status, entry.streak, entry.longest_streak) + (sadBadge ? ' ' + sadBadge : '') + '</div>' +
+          '<div class="lb-row-top">' +
+            '<span class="rank rank-' + (rank <= 3 ? rank : 'x') + '">' + rank + '</span>' +
+            avatarHtml(entry.name, entry.avatar_url, 'avatar avatar-sm') +
+            '<div class="lb-meta friend-meta">' +
+              '<div class="friend-name">' + displayName + '</div>' +
+            '</div>' +
+            '<span class="lb-streak">' + streakHtml(entry.streak, entry.longest_streak, entry.today_status) + '</span>' +
           '</div>' +
-          snapBtn +
-          '<span class="lb-streak">' + streakHtml(entry.streak, entry.longest_streak, entry.today_status) + '</span>' +
+          '<div class="lb-row-bottom">' +
+            '<div class="friend-sub">' + statusLabel(entry.today_status, entry.streak, entry.longest_streak) + (sadBadge ? ' · ' + sadBadge : '') + '</div>' +
+            snapBtn +
+          '</div>' +
           '</li>'
         );
       }).join('');
@@ -225,14 +231,18 @@ function friendRowHtml(f) {
   const snapBtn = snapThumbButtonHtml(f);
   return (
     '<div class="friend-item">' +
-    avatarHtml(f.name, f.avatar_url, 'avatar avatar-md') +
-    '<div class="friend-meta">' +
-      '<div class="friend-name">' + escapeHtml(f.name) + '</div>' +
-      '<div class="friend-sub">' + statusLabel(f.today_status, f.streak, f.longest_streak) + (sadBadge ? ' · ' + sadBadge : '') + '</div>' +
+    '<div class="friend-row-top">' +
+      avatarHtml(f.name, f.avatar_url, 'avatar avatar-md') +
+      '<div class="friend-meta">' +
+        '<div class="friend-name">' + escapeHtml(f.name) + '</div>' +
+      '</div>' +
+      '<span class="friend-streak">' + streakHtml(f.streak, f.longest_streak, f.today_status) + '</span>' +
+      '<span class="status-dot ' + f.today_status + '" title="' + statusLabel(f.today_status) + '"></span>' +
     '</div>' +
-    snapBtn +
-    '<span class="friend-streak">' + streakHtml(f.streak, f.longest_streak, f.today_status) + '</span>' +
-    '<span class="status-dot ' + f.today_status + '" title="' + statusLabel(f.today_status) + '"></span>' +
+    '<div class="friend-row-bottom">' +
+      '<div class="friend-sub">' + statusLabel(f.today_status, f.streak, f.longest_streak) + (sadBadge ? ' · ' + sadBadge : '') + '</div>' +
+      snapBtn +
+    '</div>' +
     '</div>'
   );
 }
@@ -247,7 +257,9 @@ function streakHtml(n, longest, todayStatus) {
 
 function statusLabel(status, streak, longest) {
   if (status === 'completed') return 'Done today ✓';
-  if (status === 'missed') return 'Missed Fajr · Streak Broken';
+  if (status === 'missed') {
+    return (streak || 0) > 0 ? 'Missed today · Streak on hold' : 'Missed Fajr · Streak Broken';
+  }
   if (streak === 0 && longest > 0) return 'Streak Broken (best ' + longest + ')';
   return 'Not yet today';
 }
